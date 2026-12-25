@@ -1,0 +1,27 @@
+{
+    "Group": "HytaleModding",
+    "Name": "hyrail",
+    "Version": "0.0.0",
+    "Description": "A Railcraft-inspired mod for Hytale",
+    "Authors": [
+        {
+            "Name": "Lyrical",
+            "Email": "lyrical@lydiangames.net",
+            "Url": "https://lydiangames.net/"
+        }
+    ],
+    "Website": "https://github.com/chase102496/hyrail",
+    "DisabledByDefault": false,
+    "IncludesAssetPack": true,
+    "Dependencies": {
+        "Hytale:AssetModule": "*"
+    },
+    "OptionalDependencies": {
+        
+    },
+    "ServerVersion": ">=0.8.3 <0.9.0",
+    "Main": "dev.hytalemodding.HyRail",
+    "UpdateChecker": {
+        "CurseForge": ""
+    }
+}

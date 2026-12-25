@@ -3,6 +3,8 @@ plugins {
 //  idea
     java
     id("com.azuredoom.hytale-tools") version "1.+"
+    kotlin("jvm") version "2.3.20"
+    id("com.gradleup.shadow") version "9.1.0"
 }
 
 

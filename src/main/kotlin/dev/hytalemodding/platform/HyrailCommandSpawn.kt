@@ -17,11 +17,14 @@ import com.hypixel.hytale.server.core.modules.entity.hitboxcollision.HitboxColli
 import com.hypixel.hytale.server.core.modules.entity.tracker.NetworkId
 import com.hypixel.hytale.server.core.modules.physics.component.Velocity
 import com.hypixel.hytale.server.core.universe.PlayerRef
+import com.hypixel.hytale.server.core.universe.world.ParticleUtil
 import com.hypixel.hytale.server.core.universe.world.World
 import com.hypixel.hytale.server.core.universe.world.storage.*
 import org.joml.Vector3d
+import java.util.function.BiConsumer
+import kotlin.math.floor
 
-class GridPlatformCommand : AbstractPlayerCommand("gridplatform", "Spawn a stone platform nearby") {
+class HyrailCommandSpawn : AbstractPlayerCommand("spawn", "Spawn a stone platform nearby") {
 
     override fun execute(context: CommandContext, store: Store<EntityStore>, ref: Ref<EntityStore>, playerRef: PlayerRef, world: World) {
 
@@ -45,10 +48,10 @@ class GridPlatformCommand : AbstractPlayerCommand("gridplatform", "Spawn a stone
 
         val gridRef = world.chunkStore.store.addEntity(gridHolder, AddReason.SPAWN)
 
-        val position = Vector3d(player.position).add(6.0, 1.0, 0.0)
-        val pivot = Vector3d(2.5, 0.0, 2.5)
+        val position = Vector3d(player.position).add(0.0, 0.0, 0.0)
+        val pivot = Vector3d(OFFSET + SIZE / 2.0, OFFSET.toDouble(), OFFSET + SIZE / 2.0)
 
-       @Suppress("DEPRECATION", "removal") val attachment = ChunkGridAttachment.dev_createChunkGridAttachment(gridRef!!, pivot)
+        @Suppress("DEPRECATION", "removal") val attachment = ChunkGridAttachment.dev_createChunkGridAttachment(gridRef!!, pivot)
 
         val entity = EntityStore.REGISTRY.newHolder()
 
@@ -62,8 +65,8 @@ class GridPlatformCommand : AbstractPlayerCommand("gridplatform", "Spawn a stone
         entity.addComponent(TransformComponent.getComponentType(), TransformComponent(position, Rotation3f.IDENTITY))
 
         entity.addComponent(ChunkGridAttachment.getComponentType(), attachment)
-        entity.addComponent(PlatformMotion.routeType, PlatformMotion.Route(position.x))
-        entity.addComponent(Velocity.getComponentType(), Velocity(Vector3d(2.0, 0.0, 0.0)))
+        entity.addComponent(Velocity.getComponentType(), Velocity(Vector3d(1.0, 0.0, 0.0)))
+        entity.addComponent(PlatformMotion.routeType, PlatformMotion.Route(grid = grid))
 
         store.addEntity(entity, AddReason.SPAWN)
     }

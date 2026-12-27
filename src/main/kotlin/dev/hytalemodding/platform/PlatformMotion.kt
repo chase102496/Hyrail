@@ -3,45 +3,265 @@ package dev.hytalemodding.platform
 import com.hypixel.hytale.component.*
 import com.hypixel.hytale.component.query.Query
 import com.hypixel.hytale.component.system.tick.EntityTickingSystem
+import com.hypixel.hytale.math.vector.Rotation3f
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
-import com.hypixel.hytale.server.core.modules.physics.component.Velocity
+import com.hypixel.hytale.server.core.universe.world.World
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
-import kotlin.math.abs
+import org.joml.Vector3d
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+// blocks per second, per second
+private const val GRAVITY = 20.0
+private const val TURN_SPEED = 6f
+// give up falling after this many seconds
+private const val MAX_AIR_TIME = 5.0
+
+private const val BURN_TIME = 15f
+private const val ACCEL_TIME = 4.0 // seconds from stopped to full speed
+private const val GAP = 4.0 // blocks between platform centers
+private const val SMOKE_INTERVAL = 0.1f
 
 class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
-    @JvmRecord data class Route(val startX: Double) : Component<EntityStore> {
-        override fun clone(): Route {
-            return Route(startX)
-        }
-    }
-
-    override fun getQuery(): Query<EntityStore> {
-        return Query.and<EntityStore>(routeType, TransformComponent.getComponentType(), Velocity.getComponentType())
-    }
-
-    override fun tick(dt: Float, index: Int, chunk: ArchetypeChunk<EntityStore>, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>) {
-        val route = chunk.getComponent(index, routeType)
-        val transform = chunk.getComponent(index, TransformComponent.getComponentType())
-        val velocity = chunk.getComponent(index, Velocity.getComponentType())
-        val position = transform!!.position
-        val start = route!!.startX
-        val end: Double = start + DISTANCE
-        val speed = velocity!!.x
-        var next = position.x + speed * dt
-
-        if (next >= end) {
-            next = end
-            velocity.x = -abs(speed)
-        } else if (next <= start) {
-            next = start
-            velocity.x = abs(speed)
-        }
-        position.x = next
+    data class Route(
+        var points: List<Vector3d>? = null,
+        var index: Int = 0,
+        var velocity: Vector3d = Vector3d(8.0, 0.0, 0.0),
+        var airTime: Double = 0.0,
+        var yaw: Float = 0f,
+        var pitch: Float = 0f,
+        var shaker: PlatformShaker = PlatformShaker(),
+        var grid: ChunkGrid? = null,
+        var fuelTimer: Float = 0f,
+        var isPowered: Boolean = false,
+        var throttle: Double = 0.0,
+        var leader: Ref<EntityStore>? = null,
+        var truePosition: Vector3d? = null,
+        var trail: MutableList<Vector3d> = mutableListOf(),
+        var checkTimer: Float = 0f,
+        var smokeTimer: Float = 0f,
+    ) : Component<EntityStore> {
+        override fun clone() = copy(velocity = Vector3d(velocity), shaker = shaker.copy(), trail = trail.toMutableList())
     }
 
     companion object {
         lateinit var routeType: ComponentType<EntityStore, Route>
-        private const val DISTANCE = 8.0
     }
+
+    override fun getQuery(): Query<EntityStore> = Query.and<EntityStore>(routeType, TransformComponent.getComponentType())
+
+    override fun tick(
+        dt: Float,
+        index: Int,
+        chunk: ArchetypeChunk<EntityStore>,
+        store: Store<EntityStore>,
+        commands: CommandBuffer<EntityStore>
+    ) {
+        val route = chunk.getComponent(index, routeType) ?: return
+        val transform = chunk.getComponent(index, TransformComponent.getComponentType()) ?: return
+        val position = transform.position
+        val world = store.externalData.world
+
+        route.shaker.remove(position)
+
+        if (route.leader != null) {
+            follow(route, store, position)
+        } else {
+            route.checkTimer -= dt
+            if (route.checkTimer <= 0f) {
+                route.checkTimer = 1f
+                route.grid?.let { updatePower(route, it) }
+            }
+            val step = dt / ACCEL_TIME
+
+            if (route.isPowered) {
+                route.throttle += (1.0 - route.throttle).coerceIn(-step, step)
+            }
+            else {
+                route.throttle += (-route.throttle).coerceIn(-step, step)
+            }
+
+            if (route.points == null) fly(route, world, position, dt.toDouble())
+            else ride(route, world, position, dt.toDouble() * route.throttle)
+        }
+
+        route.truePosition = Vector3d(position)
+        route.shaker.apply(position, dt.toDouble() * 0.5, route.throttle)
+        turnTowardsVelocity(route, transform.rotation, dt)
+
+        route.smokeTimer -= dt
+        if (route.smokeTimer <= 0f) {
+            route.smokeTimer = if (route.isPowered) SMOKE_INTERVAL else SMOKE_INTERVAL * 10f
+            route.grid?.let { PlatformEffects.smoke(it, position, route.yaw, route.pitch, store) }
+        }
+    }
+
+    private fun follow(route: Route, store: Store<EntityStore>, position: Vector3d) {
+        val leader = route.leader?.takeIf { it.isValid } ?: return
+        val lead = store.getComponent(leader, routeType) ?: return
+        val head = lead.truePosition ?: return
+        route.throttle = lead.throttle
+
+        val trail = route.trail
+        if (trail.isEmpty()) trail.add(Vector3d(position))
+        if (trail.last().distance(head) > 1e-4) trail.add(Vector3d(head))
+
+        var left = GAP
+        for (i in trail.lastIndex downTo 1) {
+            val length = trail[i].distance(trail[i - 1])
+            if (length >= left) {
+                val target = along(trail[i], trail[i - 1], left / length)
+                if (target.distance(position) > 1e-4) route.velocity.set(target).sub(position)
+                position.set(target)
+                trail.subList(0, i - 1).clear()
+                return
+            }
+            left -= length
+        }
+    }
+
+    private fun updatePower(route: Route, grid: ChunkGrid) {
+        val switch = PlatformLights.findSwitch(grid)
+        val isSwitchedOn = switch == null || PlatformLights.isOn(grid, switch)
+
+        if (isSwitchedOn) {
+            route.fuelTimer -= 1f
+            if (route.fuelTimer <= 0f && PlatformFuel.eatWood(grid)) route.fuelTimer = BURN_TIME
+        }
+
+        route.isPowered = isSwitchedOn && route.fuelTimer > 0f
+        PlatformLights.setAll(grid, route.isPowered, switch)
+    }
+
+    private fun turnTowardsVelocity(route: Route, rot: Rotation3f, dt: Float) {
+        val v = route.velocity
+        route.yaw = turnAngle(route.yaw, atan2(-v.x, -v.z).toFloat(), TURN_SPEED * dt)
+        route.pitch = turnAngle(route.pitch, atan2(v.y, hypot(v.x, v.z)).toFloat(), TURN_SPEED * dt)
+        rot.set(route.pitch, route.yaw, 0f)
+    }
+
+    private fun turnAngle(current: Float, target: Float, maxStep: Float): Float {
+        // Wrap so it always turns the short way round
+        val diff = atan2(sin(target - current), cos(target - current))
+        return current + diff.coerceIn(-maxStep, maxStep)
+    }
+
+    private fun ride(route: Route, world: World, position: Vector3d, dt: Double) {
+        val speed = route.velocity.length()
+        var budget = speed * dt
+        var tries = 0
+
+        while (budget > 0.0 && tries++ < 16) {
+            val points = route.points ?: return
+            val target = points[route.index]
+            val remaining = position.distance(target)
+
+            // If it's near-zero
+            if (remaining > 1e-6) {
+                val s = speed / remaining
+                route.velocity.set((target.x - position.x) * s, (target.y - position.y) * s, (target.z - position.z) * s)
+            }
+
+            if (remaining > budget) {
+                position.set(along(position, target, budget / remaining))
+                return
+            }
+
+            position.set(target)
+            budget -= remaining
+            route.index++
+
+            if (route.index >= points.size) nextRail(route, world, position, points)
+        }
+    }
+
+    private fun nextRail(route: Route, world: World, position: Vector3d, old: List<Vector3d>) {
+        val end = old.last()
+        val previous = old[old.size - 2]
+        val probe = along(previous, end, 1.0 + 0.05 / previous.distance(end))
+
+        var next = PlatformRailCalc.findRail(world, probe.x, probe.y, probe.z) ?: PlatformRailCalc.findRail(world, probe.x, probe.y - 1.0, probe.z)
+
+        if (next != null && position.distance(next.last()) < position.distance(next.first())) {
+            next = next.reversed()
+        }
+
+        if (next != null) checkStation(route, world, next)
+
+        route.points = next   // null means we launch, keeping our velocity
+        route.index = 0
+    }
+
+    private fun fly(route: Route, world: World, position: Vector3d, dt: Double) {
+        if (route.airTime > MAX_AIR_TIME) return
+        route.airTime += dt
+
+        val oldY = position.y
+        val v = route.velocity
+        v.y -= GRAVITY * dt
+        position.set(position.x + v.x * dt, position.y + v.y * dt, position.z + v.z * dt)
+
+        if (v.y > 0.0) return  // only land on the way down
+
+        for (dy in listOf(1.0, 0.0, -1.0)) {
+            val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z) ?: continue
+            if (tryLand(route, position, oldY, rail)) return
+        }
+    }
+
+    private fun checkStation(route: Route, world: World, rail: List<Vector3d>) {
+        val middle = along(rail.first(), rail.last(), 0.5)
+        val below = PlatformRailCalc.blockIdAt(world, floor(middle.x).toInt(), floor(middle.y).toInt() - 1, floor(middle.z).toInt())
+        if (below != "Rock_Gold_Brick_Smooth") return
+
+        val grid = route.grid ?: return
+        val switch = PlatformLights.findSwitch(grid) ?: return
+        PlatformLights.turnOff(grid, switch)
+        route.checkTimer = 0f // react this tick, not up to a second later
+    }
+
+    private fun tryLand(route: Route, position: Vector3d, oldY: Double, rail: List<Vector3d>): Boolean {
+        val v = route.velocity
+
+        for (i in 0 until rail.size - 1) {
+            val a = rail[i]
+            val b = rail[i + 1]
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            val lengthSquared = dx * dx + dz * dz
+            if (lengthSquared == 0.0) continue
+
+            // How far along this segment are we, seen from above? (0 to 1)
+            val t = ((position.x - a.x) * dx + (position.z - a.z) * dz) / lengthSquared
+            if (t < 0.0 || t >= 1.0) continue
+
+            val spot = along(a, b, t)
+            val offX = position.x - spot.x
+            val offZ = position.z - spot.z
+            if (offX * offX + offZ * offZ > 0.25) continue            // too far sideways
+            if (position.y > spot.y || oldY < spot.y - 0.5) continue  // above it, or well under it
+
+            val forward = v.x * dx + v.z * dz >= 0.0
+            val speed = sqrt(v.x * v.x + v.z * v.z)
+            val scale = (if (forward) speed else -speed) / a.distance(b)
+
+            position.set(spot)
+            v.set(dx * scale, (b.y - a.y) * scale, dz * scale)
+            route.points = if (forward) rail else rail.reversed()
+            route.index = if (forward) i + 1 else rail.size - 1 - i
+            route.airTime = 0.0
+            return true
+        }
+        return false
+    }
+
+    private fun along(
+        a: Vector3d, b: Vector3d, t: Double
+    ) = Vector3d(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
 }

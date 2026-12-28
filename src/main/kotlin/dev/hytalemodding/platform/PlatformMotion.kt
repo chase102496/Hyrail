@@ -1,18 +1,28 @@
 package dev.hytalemodding.platform
 
+import com.google.gson.Gson
+import com.hypixel.hytale.codec.Codec
+import com.hypixel.hytale.codec.KeyedCodec
+import com.hypixel.hytale.codec.builder.BuilderCodec
 import com.hypixel.hytale.component.*
 import com.hypixel.hytale.component.query.Query
 import com.hypixel.hytale.component.system.tick.EntityTickingSystem
+import com.hypixel.hytale.math.shape.Box
+import com.hypixel.hytale.math.util.ChunkUtil
 import com.hypixel.hytale.math.vector.Rotation3f
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
+import com.hypixel.hytale.server.core.entity.Dirty
+import com.hypixel.hytale.server.core.modules.block.BlockModule
+import com.hypixel.hytale.server.core.modules.collision.CollisionModule
+import com.hypixel.hytale.server.core.modules.collision.CollisionResult
+import com.hypixel.hytale.server.core.modules.entity.chunkgrid.ChunkGridAttachment
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
 import com.hypixel.hytale.server.core.universe.world.World
+import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockComponentSection
+import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
-import com.hypixel.hytale.math.shape.Box
-import com.hypixel.hytale.server.core.modules.collision.CollisionModule
-import com.hypixel.hytale.server.core.modules.collision.CollisionResult
-import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import org.joml.Vector3d
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -39,7 +49,8 @@ private const val CRUISE_SPEED = 8.0
 private val SNAP_DISTANCE get() = 0.5 // how far above a rail it grabs on, in blocks
 
 /** Rotates a train-local offset (in place) to match the train. */
-fun Vector3d.orient(rotation: Rotation3f): Vector3d = rotateZ(rotation.roll().toDouble()).rotateX(rotation.pitch().toDouble()).rotateY(rotation.yaw().toDouble())
+fun Vector3d.orient(rotation: Rotation3f): Vector3d =
+    rotateZ(rotation.roll().toDouble()).rotateX(rotation.pitch().toDouble()).rotateY(rotation.yaw().toDouble())
 
 class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
@@ -67,14 +78,101 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         var railCount: Int = 0,
         var baseYaw: Float? = null,
         var cells: List<Vector3d> = listOf(),
+        @Volatile var savedBlocks: List<PlatformBlock> = emptyList(),
+        var isLoading: Boolean = false, // just loaded: hold still until back on a rail
     ) : Component<EntityStore> {
-        override fun clone() = copy(velocity = Vector3d(velocity), shaker = shaker.copy(), trail = trail.toMutableList(), hadEngine = hadEngine, gridRef = gridRef, pivot = Vector3d(pivot))
+        override fun clone() = copy(
+            velocity = Vector3d(velocity),
+            shaker = shaker.copy(),
+            trail = trail.toMutableList(),
+            hadEngine = hadEngine,
+            gridRef = gridRef,
+            pivot = Vector3d(pivot),
+            savedBlocks = savedBlocks.toList()
+        )
     }
 
     companion object {
         lateinit var routeType: ComponentType<EntityStore, Route>
-    }
 
+        private val gson = Gson()
+
+        private data class SerializedRoute(
+            val pivot: List<Double>,
+            val baseYaw: Float?,
+            val velocity: List<Double>,
+            val fuelTimer: Float,
+            val hadEngine: Boolean,
+            val blocks: List<PlatformBlock>
+        )
+
+        val CODEC: BuilderCodec<Route> = BuilderCodec.builder(Route::class.java, ::Route)
+            .append(
+                KeyedCodec("TrainData", Codec.STRING),
+                { route, json ->
+                    val data = gson.fromJson(json, SerializedRoute::class.java) ?: return@append
+                    route.pivot.set(data.pivot[0], data.pivot[1], data.pivot[2])
+                    route.baseYaw = data.baseYaw
+                    route.velocity.set(data.velocity[0], data.velocity[1], data.velocity[2])
+                    route.fuelTimer = data.fuelTimer
+                    route.hadEngine = data.hadEngine
+                    route.savedBlocks = data.blocks
+                    println("LOADED ${route.savedBlocks.hashCode()}")
+                    route.isLoading = true
+                },
+                { route ->
+                    val data = SerializedRoute(
+                        pivot = listOf(route.pivot.x, route.pivot.y, route.pivot.z),
+                        baseYaw = route.baseYaw,
+                        velocity = listOf(route.velocity.x, route.velocity.y, route.velocity.z),
+                        fuelTimer = route.fuelTimer,
+                        hadEngine = route.hadEngine,
+                        blocks = route.savedBlocks
+                    )
+                    println("WRITING ${route.savedBlocks.hashCode()}")
+                    gson.toJson(data)
+                }
+            ).add()
+            .build()
+
+        /** Call only on WorldThread (tick, edits, pre-remove) to refresh chest JSON + block list. */
+        fun captureBlocksSnapshot(route: Route): Boolean {
+            val grid = route.grid ?: return false
+            val sectionRef = grid.getChunkSectionReference(0, 0, 0) ?: return false
+            val store = grid.store
+            val section = store.getComponent(sectionRef, BlockSection.getComponentType()) ?: return false
+            val components = store.getComponent(sectionRef, BlockComponentSection.getComponentType())
+
+            val blocks = ArrayList<PlatformBlock>(256)
+
+            for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
+                val index = section.get(x, y, z)
+                if (index == 0) continue
+                val id = BlockType.getAssetMap().getAsset(index)?.id ?: continue
+
+                // A loaded chest is a live entity; before that it is still a holder in the section
+                val holder = BlockModule.getBlockEntity(store, sectionRef, x, y, z)?.let { store.copyEntity(it) } ?: components?.copyBlockHolder(ChunkUtil.indexBlock(x, y, z))
+                val chest = holder?.let { ChunkStore.REGISTRY.serialize(it).toJson() }
+
+                blocks.add(
+                    PlatformBlock(
+                        x = x,
+                        y = y,
+                        z = z,
+                        id = id,
+                        rot = section.getRotationIndex(x, y, z),
+                        filler = section.getFiller(x, y, z),
+                        chest = chest
+                    )
+                )
+            }
+
+            if (blocks.isEmpty() || blocks == route.savedBlocks) return false
+            println("CHANGED ${blocks.hashCode()}")
+            route.savedBlocks = blocks
+            return true
+        }
+    }
     // --- Overrides --- //
 
     override fun getQuery(): Query<EntityStore> = Query.and<EntityStore>(routeType, TransformComponent.getComponentType())
@@ -91,6 +189,21 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         val position = transform.position
         val world = store.externalData.world
 
+        if (route.grid == null && route.savedBlocks.isNotEmpty()) {
+            val created = PlatformAssembler.createGrid(world, route.savedBlocks, route.pivot)
+            if (created != null) {
+                val (grid, gridRef) = created
+                route.grid = grid
+                route.gridRef = gridRef
+                @Suppress("DEPRECATION", "removal")
+                commands.putComponent(
+                    chunk.getReferenceTo(index),
+                    ChunkGridAttachment.getComponentType(),
+                    ChunkGridAttachment.dev_createChunkGridAttachment(gridRef, route.pivot)
+                )
+            }
+        }
+
         route.shaker.remove(position)
 
         if (route.leader != null) {
@@ -101,7 +214,9 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
                 route.grid?.let { route.cells = findCells(it, route.pivot) }
                 route.checkTimer = 1f
                 route.grid?.let { updatePower(route, it) }
-                PlatformWheels.refresh(route, commands) // new
+                // A parked train never moves, so the game does not know to save it again
+                if (captureBlocksSnapshot(route)) chunk.getComponent(index, Dirty.getComponentType())?.forceMarkDirty()
+                PlatformWheels.refresh(route, commands)
             }
             val step = dt / ACCEL_TIME
 
@@ -111,7 +226,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
                 route.throttle += (-route.throttle).coerceIn(-step, step)
             }
 
-            if (route.points == null) fly(route, world, position, transform.rotation, dt.toDouble())
+            if (route.isLoading) rejoinRail(route, world, position)
+            else if (route.points == null) fly(route, world, position, transform.rotation, dt.toDouble())
             else ride(route, world, position, dt.toDouble() * route.throttle)
         }
 
@@ -122,6 +238,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             route.checkTimer -= dt
             if (route.checkTimer <= 0f) {
                 route.checkTimer = 1f
+                // A parked train never moves, so the game does not know to save it again
+                if (captureBlocksSnapshot(route)) chunk.getComponent(index, Dirty.getComponentType())?.forceMarkDirty()
                 PlatformWheels.refresh(route, commands)
             }
         }
@@ -139,7 +257,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         route.chuffTimer -= dt
         if (route.isPowered && route.chuffTimer <= 0f) {
             route.chuffTimer = (1.2f - 0.9f * route.throttle.toFloat()) * EFFECT_INTERVAL
-            PlatformEffects.play("SFX_Emit_Goblin_Steam_A", position, store) // or SFX_Emit_Goblin_Steam_B
+            PlatformEffects.play("SFX_Emit_Goblin_Steam_A", position, store)
         }
     }
 
@@ -149,7 +267,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         val leader = route.leader?.takeIf { it.isValid } ?: return
         val lead = store.getComponent(leader, routeType) ?: return
         val head = lead.truePosition ?: return
-        setBaseYaw(route, head.x - position.x, head.z - position.z) // face the leader
+        setBaseYaw(route, head.x - position.x, head.z - position.z)
         route.throttle = lead.throttle
 
         val trail = route.trail
@@ -171,9 +289,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     }
 
     private fun fly(route: Route, world: World, position: Vector3d, rotation: Rotation3f, dt: Double) {
-
         if (route.cells.isEmpty()) route.grid?.let { route.cells = findCells(it, route.pivot) }
-        if (route.cells.isEmpty()) return // blocks not loaded yet, try again next tick
+        if (route.cells.isEmpty()) return
 
         route.airTime += dt
 
@@ -182,7 +299,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         v.y = maxOf(v.y - GRAVITY * dt, -MAX_FALL_SPEED)
         position.set(position.x + v.x * dt, position.y + v.y * dt, position.z + v.z * dt)
 
-        for (dy in 1 downTo -ceil(SNAP_DISTANCE).toInt()) { // highest rail first, up to 3 blocks under us
+        for (dy in 1 downTo -ceil(SNAP_DISTANCE).toInt()) {
             val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z) ?: continue
             if (tryLand(route, position, rail)) return
         }
@@ -204,7 +321,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             val target = points[route.index]
             val remaining = position.distance(target)
 
-            // If it's near-zero
             if (remaining > 1e-6) {
                 val s = speed / remaining
                 route.velocity.set((target.x - position.x) * s, (target.y - position.y) * s, (target.z - position.z) * s)
@@ -223,8 +339,13 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         }
     }
 
-    private fun tryLand(route: Route, position: Vector3d, rail: List<Vector3d>): Boolean {
+    private fun rejoinRail(route: Route, world: World, position: Vector3d) {
+        if (route.cells.isEmpty()) return // grid not ready, and landing needs it
+        val rail = PlatformRailCalc.findRail(world, position.x, position.y, position.z) ?: PlatformRailCalc.findRail(world, position.x, position.y - 1.0, position.z) ?: return
+        if (tryLand(route, position, rail)) route.isLoading = false
+    }
 
+    private fun tryLand(route: Route, position: Vector3d, rail: List<Vector3d>): Boolean {
         val v = route.velocity
 
         for (i in 0 until rail.size - 1) {
@@ -235,7 +356,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             val lengthSquared = dx * dx + dz * dz
             if (lengthSquared == 0.0) continue
 
-            // How far along this segment are we, seen from above? (0 to 1)
             val t = ((position.x - a.x) * dx + (position.z - a.z) * dz) / lengthSquared
             if (t < 0.0 || t >= 1.0) continue
 
@@ -243,7 +363,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             if (position.y - spot.y > SNAP_DISTANCE) continue
 
             val flat = sqrt(v.x * v.x + v.z * v.z)
-            // pivot is under the gold block, so this points from the middle of the build to the gold
             val goldX = -(route.cells.minOf { it.x } + route.cells.maxOf { it.x }) / 2
             val goldZ = -(route.cells.minOf { it.z } + route.cells.maxOf { it.z }) / 2
             val facing = goldX * dx + goldZ * dz
@@ -262,7 +381,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         return false
     }
 
-    /** Which way the build's front points, snapped to 90 degrees. Only set once. */
     private fun setBaseYaw(route: Route, x: Double, z: Double) {
         if (route.baseYaw != null) return
         val quarter = (PI / 2).toFloat()
@@ -283,22 +401,21 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
     private fun turnTowardsVelocity(route: Route, rot: Rotation3f, dt: Float) {
         if (route.points == null && route.baseYaw == null && route.leader == null) return
-        if (hypot(route.velocity.x, route.velocity.z) < 1e-3) return // nothing horizontal to face
-        //if (route.throttle <= 0.0) return // parked
+        if (hypot(route.velocity.x, route.velocity.z) < 1e-3) return
 
         val v = route.velocity
         val heading = atan2(-v.x, -v.z).toFloat()
         val base = route.baseYaw ?: heading.also { route.baseYaw = it }
         val slope = atan2(v.y, hypot(v.x, v.z)).toFloat()
         val step = TURN_SPEED * dt
-        rot.set(turnAngle(rot.pitch(), slope * cos(base), step), turnAngle(rot.yaw(), heading - base, step), turnAngle(rot.roll(), -slope * sin(base), step))
+        rot.set(
+            turnAngle(rot.pitch(), slope * cos(base), step),
+            turnAngle(rot.yaw(), heading - base, step),
+            turnAngle(rot.roll(), -slope * sin(base), step)
+        )
     }
 
-    private fun turnAngle(
-        current: Float,
-        target: Float,
-        maxStep: Float
-    ): Float { // Wrap so it always turns the short way round
+    private fun turnAngle(current: Float, target: Float, maxStep: Float): Float {
         val diff = atan2(sin(target - current), cos(target - current))
         return current + diff.coerceIn(-maxStep, maxStep)
     }
@@ -308,7 +425,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         val previous = old[old.size - 2]
         val probe = along(previous, end, 1.0 + 0.05 / previous.distance(end))
 
-        var next = PlatformRailCalc.findRail(world, probe.x, probe.y, probe.z) ?: PlatformRailCalc.findRail(world, probe.x, probe.y - 1.0, probe.z)
+        var next = PlatformRailCalc.findRail(world, probe.x, probe.y, probe.z)
+            ?: PlatformRailCalc.findRail(world, probe.x, probe.y - 1.0, probe.z)
 
         if (next != null && position.distance(next.last()) < position.distance(next.first())) {
             next = next.reversed()
@@ -319,7 +437,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             checkStation(route, world, next)
         }
 
-        route.points = next   // null means we launch, keeping our velocity
+        route.points = next
         route.index = 0
     }
 
@@ -334,20 +452,17 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         return cells
     }
 
-    private fun isHittingWall(route: Route, world: World, position: Vector3d, rotation: Rotation3f): Boolean {
-        if (route.velocity.lengthSquared() == 0.0) return false
-        val ahead = Vector3d(route.velocity).normalize(0.5).add(position)
-        return isBlocked(route, world, ahead, rotation)
-    }
-
     private fun isBlocked(route: Route, world: World, at: Vector3d, rotation: Rotation3f): Boolean {
         val spots = route.cells.map { Vector3d(it).orient(rotation).add(at) }
-        if (spots.any { isNearRail(world, it) }) return false // rails always win
+        if (spots.any { isNearRail(world, it) }) return false
 
-        return spots.any { CollisionModule.get().validatePosition(world, CELL_BOX_AIR, it, CollisionResult()) == CollisionModule.VALIDATE_INVALID }
+        return spots.any {
+            CollisionModule.get().validatePosition(world, CELL_BOX_AIR, it, CollisionResult()) == CollisionModule.VALIDATE_INVALID
+        }
     }
 
-    private fun isNearRail(world: World, spot: Vector3d) = (-1..1).any { PlatformRailCalc.pointsAt(world, floor(spot.x).toInt(), floor(spot.y).toInt() + it, floor(spot.z).toInt()) != null }
+    private fun isNearRail(world: World, spot: Vector3d) =
+        (-1..1).any { PlatformRailCalc.pointsAt(world, floor(spot.x).toInt(), floor(spot.y).toInt() + it, floor(spot.z).toInt()) != null }
 
     private fun checkStation(route: Route, world: World, rail: List<Vector3d>) {
         val middle = along(rail.first(), rail.last(), 0.5)
@@ -356,10 +471,9 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
         val grid = route.grid ?: return
         PlatformLights.findEngine(grid)?.let { PlatformLights.turnOff(grid, it) }
-        route.checkTimer = 0f // react this tick, not up to a second later
+        route.checkTimer = 0f
     }
 
-    private fun along(
-        a: Vector3d, b: Vector3d, t: Double
-    ) = Vector3d(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
+    private fun along(a: Vector3d, b: Vector3d, t: Double) =
+        Vector3d(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t)
 }

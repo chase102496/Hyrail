@@ -6,6 +6,7 @@ import com.hypixel.hytale.server.core.plugin.JavaPluginInit
 import dev.hytalemodding.platform.PlatformBreaker
 import dev.hytalemodding.platform.HyRailCommand
 import dev.hytalemodding.platform.PlatformInteraction
+import dev.hytalemodding.platform.PlatformLoader
 import dev.hytalemodding.platform.PlatformMotion
 import dev.hytalemodding.platform.PlatformPairing
 import java.util.function.Supplier
@@ -24,6 +25,12 @@ class HyRail(@Nonnull init: JavaPluginInit) : JavaPlugin(init) {
         entityStoreRegistry.registerSystem(PlatformPairing())
         entityStoreRegistry.registerSystem(PlatformBreaker())
         getCodecRegistry(Interaction.CODEC).register("HyRail_Assemble", PlatformInteraction::class.java, PlatformInteraction.CODEC)
+        PlatformMotion.routeType = entityStoreRegistry.registerComponent(
+            PlatformMotion.Route::class.java,
+            "HyrailRoute",
+            PlatformMotion.CODEC
+        )
+        entityStoreRegistry.registerSystem(PlatformLoader())
         //entityStoreRegistry.registerSystem(LookDebug())
 
     }

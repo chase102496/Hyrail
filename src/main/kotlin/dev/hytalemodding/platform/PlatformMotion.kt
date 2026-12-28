@@ -9,17 +9,25 @@ import com.hypixel.hytale.server.core.universe.world.World
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
+import com.hypixel.hytale.math.shape.Box
+import com.hypixel.hytale.server.core.modules.collision.CollisionModule
+import com.hypixel.hytale.server.core.modules.collision.CollisionResult
+import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import org.joml.Vector3d
+import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
 // blocks per second, per second
 private const val GRAVITY = 20.0
 private const val TURN_SPEED = 6f
+private const val MAX_FALL_SPEED = 25.0 // faster could skip through a floor in one tick
+private val CELL_BOX_AIR get() = Box(-0.4, -0.4, -0.4, 0.4, 0.4, 0.4)
 
 // give up falling after this many seconds
 private const val MAX_AIR_TIME = 5.0
@@ -59,6 +67,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         var chuffTimer: Float = 0f,
         var railCount: Int = 0,
         var baseYaw: Float? = null,
+        var cells: List<Vector3d> = listOf(),
     ) : Component<EntityStore> {
         override fun clone() = copy(velocity = Vector3d(velocity), shaker = shaker.copy(), trail = trail.toMutableList(), hadEngine = hadEngine, gridRef = gridRef, pivot = Vector3d(pivot))
     }
@@ -66,6 +75,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     companion object {
         lateinit var routeType: ComponentType<EntityStore, Route>
     }
+
+    // --- Overrides --- //
 
     override fun getQuery(): Query<EntityStore> = Query.and<EntityStore>(routeType, TransformComponent.getComponentType())
 
@@ -88,6 +99,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         } else {
             route.checkTimer -= dt
             if (route.checkTimer <= 0f) {
+                route.grid?.let { route.cells = findCells(it, route.pivot) }
                 route.checkTimer = 1f
                 route.grid?.let { updatePower(route, it) }
                 PlatformWheels.refresh(route, commands) // new
@@ -100,8 +112,15 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
                 route.throttle += (-route.throttle).coerceIn(-step, step)
             }
 
-            if (route.points == null) fly(route, world, position, dt.toDouble())
-            else ride(route, world, position, dt.toDouble() * route.throttle)
+            if (route.points != null) {
+                ride(route, world, position, dt.toDouble() * route.throttle)
+            }
+            else if (isHittingWall(route, world, position, transform.rotation)) {
+                route.throttle = 0.0
+            }
+            else {
+                fly(route, world, position, transform.rotation, dt.toDouble())
+            }
         }
 
         val moved = route.truePosition?.distance(position) ?: 0.0
@@ -132,10 +151,13 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         }
     }
 
+    // --- Private --- //
+
     private fun follow(route: Route, store: Store<EntityStore>, position: Vector3d) {
         val leader = route.leader?.takeIf { it.isValid } ?: return
         val lead = store.getComponent(leader, routeType) ?: return
         val head = lead.truePosition ?: return
+        setBaseYaw(route, head.x - position.x, head.z - position.z) // face the leader
         route.throttle = lead.throttle
 
         val trail = route.trail
@@ -154,6 +176,109 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             }
             left -= length
         }
+    }
+
+    private fun fly(route: Route, world: World, position: Vector3d, rotation: Rotation3f, dt: Double) {
+
+        if (route.cells.isEmpty()) route.grid?.let { route.cells = findCells(it, route.pivot) }
+        if (route.cells.isEmpty()) return // blocks not loaded yet, try again next tick
+
+        if (route.airTime > MAX_AIR_TIME) return
+        route.airTime += dt
+
+        val old = Vector3d(position)
+        val v = route.velocity
+        v.y = maxOf(v.y - GRAVITY * dt, -MAX_FALL_SPEED)
+        position.set(position.x + v.x * dt, position.y + v.y * dt, position.z + v.z * dt)
+
+        if (v.y <= 0.0) { // only land on the way down
+            for (dy in listOf(1.0, 0.0, -1.0)) {
+                val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z) ?: continue
+                if (tryLand(route, position, old.y, rail)) return
+            }
+        }
+
+        if (isBlocked(route, world, position, rotation)) {
+            position.set(old)
+            v.zero()
+        }
+    }
+
+    private fun ride(route: Route, world: World, position: Vector3d, dt: Double) {
+        val speed = route.velocity.length()
+        var budget = speed * dt
+        var tries = 0
+
+        while (budget > 0.0 && tries++ < 16) {
+            val points = route.points ?: return
+            val target = points[route.index]
+            val remaining = position.distance(target)
+
+            // If it's near-zero
+            if (remaining > 1e-6) {
+                val s = speed / remaining
+                route.velocity.set((target.x - position.x) * s, (target.y - position.y) * s, (target.z - position.z) * s)
+            }
+
+            if (remaining > budget) {
+                position.set(along(position, target, budget / remaining))
+                return
+            }
+
+            position.set(target)
+            budget -= remaining
+            route.index++
+
+            if (route.index >= points.size) nextRail(route, world, position, points)
+        }
+    }
+
+    private fun tryLand(route: Route, position: Vector3d, oldY: Double, rail: List<Vector3d>): Boolean {
+        val v = route.velocity
+
+        for (i in 0 until rail.size - 1) {
+            val a = rail[i]
+            val b = rail[i + 1]
+            val dx = b.x - a.x
+            val dz = b.z - a.z
+            val lengthSquared = dx * dx + dz * dz
+            if (lengthSquared == 0.0) continue
+
+            // How far along this segment are we, seen from above? (0 to 1)
+            val t = ((position.x - a.x) * dx + (position.z - a.z) * dz) / lengthSquared
+            if (t < 0.0 || t >= 1.0) continue
+
+            val spot = along(a, b, t)
+            val offX = position.x - spot.x
+            val offZ = position.z - spot.z
+            if (offX * offX + offZ * offZ > 0.25) continue            // too far sideways
+            if (position.y > spot.y || oldY < spot.y - 0.5) continue  // above it, or well under it
+
+            val flat = sqrt(v.x * v.x + v.z * v.z)
+            // pivot is under the gold block, so this points from the middle of the build to the gold
+            val goldX = -(route.cells.minOf { it.x } + route.cells.maxOf { it.x }) / 2
+            val goldZ = -(route.cells.minOf { it.z } + route.cells.maxOf { it.z }) / 2
+            val facing = goldX * dx + goldZ * dz
+            val forward = if (flat > 1e-3) v.x * dx + v.z * dz >= 0.0 else if (facing != 0.0) facing > 0.0 else if (dx != 0.0) dx > 0.0 else dz < 0.0
+            val speed = if (flat > 1e-3) flat else CRUISE_SPEED
+            val scale = (if (forward) speed else -speed) / a.distance(b)
+
+            position.set(spot)
+            v.set(dx * scale, (b.y - a.y) * scale, dz * scale)
+            setBaseYaw(route, v.x, v.z)
+            route.points = if (forward) rail else rail.reversed()
+            route.index = if (forward) i + 1 else rail.size - 1 - i
+            route.airTime = 0.0
+            return true
+        }
+        return false
+    }
+
+    /** Which way the build's front points, snapped to 90 degrees. Only set once. */
+    private fun setBaseYaw(route: Route, x: Double, z: Double) {
+        if (route.baseYaw != null) return
+        val quarter = (PI / 2).toFloat()
+        route.baseYaw = (atan2(-x, -z).toFloat() / quarter).roundToInt() * quarter
     }
 
     private fun updatePower(route: Route, grid: ChunkGrid) {
@@ -190,35 +315,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         return current + diff.coerceIn(-maxStep, maxStep)
     }
 
-    private fun ride(route: Route, world: World, position: Vector3d, dt: Double) {
-        val speed = route.velocity.length()
-        var budget = speed * dt
-        var tries = 0
-
-        while (budget > 0.0 && tries++ < 16) {
-            val points = route.points ?: return
-            val target = points[route.index]
-            val remaining = position.distance(target)
-
-            // If it's near-zero
-            if (remaining > 1e-6) {
-                val s = speed / remaining
-                route.velocity.set((target.x - position.x) * s, (target.y - position.y) * s, (target.z - position.z) * s)
-            }
-
-            if (remaining > budget) {
-                position.set(along(position, target, budget / remaining))
-                return
-            }
-
-            position.set(target)
-            budget -= remaining
-            route.index++
-
-            if (route.index >= points.size) nextRail(route, world, position, points)
-        }
-    }
-
     private fun nextRail(route: Route, world: World, position: Vector3d, old: List<Vector3d>) {
         val end = old.last()
         val previous = old[old.size - 2]
@@ -239,21 +335,26 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         route.index = 0
     }
 
-    private fun fly(route: Route, world: World, position: Vector3d, dt: Double) {
-        if (route.airTime > MAX_AIR_TIME) return
-        route.airTime += dt
+    private fun findCells(grid: ChunkGrid, pivot: Vector3d): List<Vector3d> {
+        val sectionRef = grid.getChunkSectionReference(0, 0, 0) ?: return listOf()
+        val section = grid.store.getComponent(sectionRef, BlockSection.getComponentType()) ?: return listOf()
+        val cells = mutableListOf<Vector3d>()
 
-        val oldY = position.y
-        val v = route.velocity
-        v.y -= GRAVITY * dt
-        position.set(position.x + v.x * dt, position.y + v.y * dt, position.z + v.z * dt)
-
-        if (v.y > 0.0) return  // only land on the way down
-
-        for (dy in listOf(1.0, 0.0, -1.0)) {
-            val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z) ?: continue
-            if (tryLand(route, position, oldY, rail)) return
+        for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
+            if (section.get(x, y, z) != 0) cells.add(Vector3d(x + 0.5, y + 0.5, z + 0.5).sub(pivot))
         }
+        return cells
+    }
+
+    private fun isHittingWall(route: Route, world: World, position: Vector3d, rotation: Rotation3f): Boolean {
+        if (route.velocity.lengthSquared() == 0.0) return false
+        val ahead = Vector3d(route.velocity).normalize(0.5).add(position)
+        return isBlocked(route, world, ahead, rotation)
+    }
+
+    private fun isBlocked(route: Route, world: World, at: Vector3d, rotation: Rotation3f) = route.cells.any {
+        val spot = Vector3d(it).orient(rotation).add(at)
+        CollisionModule.get().validatePosition(world, CELL_BOX_AIR, spot, CollisionResult()) == CollisionModule.VALIDATE_INVALID
     }
 
     private fun checkStation(route: Route, world: World, rail: List<Vector3d>) {
@@ -264,42 +365,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         val grid = route.grid ?: return
         PlatformLights.findEngine(grid)?.let { PlatformLights.turnOff(grid, it) }
         route.checkTimer = 0f // react this tick, not up to a second later
-    }
-
-    private fun tryLand(route: Route, position: Vector3d, oldY: Double, rail: List<Vector3d>): Boolean {
-        val v = route.velocity
-
-        for (i in 0 until rail.size - 1) {
-            val a = rail[i]
-            val b = rail[i + 1]
-            val dx = b.x - a.x
-            val dz = b.z - a.z
-            val lengthSquared = dx * dx + dz * dz
-            if (lengthSquared == 0.0) continue
-
-            // How far along this segment are we, seen from above? (0 to 1)
-            val t = ((position.x - a.x) * dx + (position.z - a.z) * dz) / lengthSquared
-            if (t < 0.0 || t >= 1.0) continue
-
-            val spot = along(a, b, t)
-            val offX = position.x - spot.x
-            val offZ = position.z - spot.z
-            if (offX * offX + offZ * offZ > 0.25) continue            // too far sideways
-            if (position.y > spot.y || oldY < spot.y - 0.5) continue  // above it, or well under it
-
-            val flat = sqrt(v.x * v.x + v.z * v.z)
-            val forward = if (flat > 1e-3) v.x * dx + v.z * dz >= 0.0 else if (dx != 0.0) dx > 0.0 else dz < 0.0
-            val speed = if (flat > 1e-3) flat else CRUISE_SPEED
-            val scale = (if (forward) speed else -speed) / a.distance(b)
-
-            position.set(spot)
-            v.set(dx * scale, (b.y - a.y) * scale, dz * scale)
-            route.points = if (forward) rail else rail.reversed()
-            route.index = if (forward) i + 1 else rail.size - 1 - i
-            route.airTime = 0.0
-            return true
-        }
-        return false
     }
 
     private fun along(

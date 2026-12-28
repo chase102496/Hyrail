@@ -27,7 +27,7 @@ object PlatformWheels {
     // --- Private --- //
 
     private fun despawn(wheel: Wheel, store: Store<EntityStore>) {
-        var store = store
+        val store = store
         if (!wheel.ref.isValid) return
         store.removeEntity(wheel.ref, RemoveReason.REMOVE)
     }
@@ -35,6 +35,7 @@ object PlatformWheels {
     private fun spawn(
         grid: ChunkGrid,
         pivot: Vector3d,
+        base: Float,
         position: Vector3d,
         store: Store<EntityStore>,
         commands: CommandBuffer<EntityStore>
@@ -47,8 +48,10 @@ object PlatformWheels {
         for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
             val id = BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id ?: continue
             if (WHEEL_MOUNT !in id) continue
-            val side = if (x + 0.5 < pivot.x) -1f else 1f
-            val local = Vector3d(x + 0.5 + side, y + 0.5, z + 0.5).sub(pivot)
+            val right = Vector3d(1.0, 0.0, 0.0).rotateY(base.toDouble())
+            val offset = Vector3d(x + 0.5, y + 0.5, z + 0.5).sub(pivot)
+            val side = if (offset.dot(right) < -0.1) -1f else 1f
+            val local = right.mul(side.toDouble()).add(offset)
 
             val holder = BlockEntity.assembleDefaultBlockEntity(time, WHEEL_BLOCK, Vector3d(position))
 
@@ -83,8 +86,8 @@ object PlatformWheels {
         route.wheels = null // update() builds them again
     }
 
-    fun despawn_all(route: PlatformMotion.Route, store: Store<EntityStore>) {
-        var store = store
+    fun despawnAll(route: PlatformMotion.Route, store: Store<EntityStore>) {
+        val store = store
         val wheels = route.wheels
         wheels ?: return
 
@@ -95,7 +98,8 @@ object PlatformWheels {
 
     fun update(route: PlatformMotion.Route, rotation: Rotation3f, position: Vector3d, moved: Double, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>) {
         val grid = route.grid ?: return
-        val wheels = route.wheels ?: spawn(grid, route.pivot, position, store, commands)?.also { route.wheels = it } ?: return
+        val base = route.baseYaw ?: return
+        val wheels = route.wheels ?: spawn(grid, route.pivot, base, position, store, commands)?.also { route.wheels = it } ?: return
         route.wheelSpin -= (moved / WHEEL_RADIUS * WHEEL_SCALE).toFloat()
 
         for (wheel in wheels) {

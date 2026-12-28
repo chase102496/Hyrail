@@ -174,7 +174,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
         if (route.cells.isEmpty()) route.grid?.let { route.cells = findCells(it, route.pivot) }
         if (route.cells.isEmpty()) return // blocks not loaded yet, try again next tick
-        if (world.chunkStore.getChunkSectionReferenceAtBlock(floor(position.x).toInt(), floor(position.y).toInt(), floor(position.z).toInt()) == null) return
 
         route.airTime += dt
 

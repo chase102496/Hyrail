@@ -61,7 +61,7 @@ object PlatformAssembler {
 
     // --- Public --- //
 
-    fun spawn(store: Store<EntityStore>, world: World, position: Vector3d, blocks: List<PlatformBlock>, pivot: Vector3d, yaw: Float = 0f, setup: PlatformMotion.Route.() -> Unit = {}) {
+    fun spawn(store: Store<EntityStore>, world: World, position: Vector3d, blocks: List<PlatformBlock>, pivot: Vector3d) {
         val grid = ChunkGrid(world, ChunkGridBounds(1, 1, 1))
         grid.loader = EmptyCubicChunkLoader.INSTANCE
         grid.generator = PlatformGenerator(blocks)
@@ -75,9 +75,9 @@ object PlatformAssembler {
         HitboxCollisionConfig.getAssetMap().getAsset("HardCollision")?.let { entity.addComponent(HitboxCollision.getComponentType(), HitboxCollision(it)) }
         entity.addComponent(NetworkId.getComponentType(), NetworkId(store.externalData.takeNextNetworkId()))
         entity.addComponent(EntityStore.REGISTRY.nonSerializedComponentType, NonSerialized.get())
-        entity.addComponent(TransformComponent.getComponentType(), TransformComponent(position, Rotation3f(0f, yaw, 0f)))
+        entity.addComponent(TransformComponent.getComponentType(), TransformComponent(position, Rotation3f(0f, 0f, 0f)))
         entity.addComponent(ChunkGridAttachment.getComponentType(), attachment)
-        entity.addComponent(PlatformMotion.routeType, PlatformMotion.Route(grid = grid, gridRef = gridRef, pivot = Vector3d(pivot), hadEngine = blocks.any { ENGINE_BLOCK in it.id }).apply(setup))
+        entity.addComponent(PlatformMotion.routeType, PlatformMotion.Route(grid = grid, gridRef = gridRef, pivot = Vector3d(pivot), hadEngine = blocks.any { ENGINE_BLOCK in it.id }))
         store.addEntity(entity, AddReason.SPAWN)
     }
 

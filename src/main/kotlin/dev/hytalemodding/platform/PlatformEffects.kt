@@ -1,6 +1,7 @@
 package dev.hytalemodding.platform
 
 import com.hypixel.hytale.component.Store
+import com.hypixel.hytale.math.vector.Rotation3f
 import com.hypixel.hytale.protocol.SoundCategory
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
 import com.hypixel.hytale.server.core.asset.type.soundevent.config.SoundEvent
@@ -22,7 +23,7 @@ object PlatformEffects {
     }
 
     /** Puffs smoke from every furnace on the train. */
-    fun smoke(grid: ChunkGrid, pivot: Vector3d, position: Vector3d, yaw: Float, pitch: Float, store: Store<EntityStore>) {
+    fun smoke(grid: ChunkGrid, pivot: Vector3d, position: Vector3d, rotation: Rotation3f, store: Store<EntityStore>) {
         val ref = grid.getChunkSectionReference(0, 0, 0) ?: return
         val section = grid.store.getComponent(ref, BlockSection.getComponentType()) ?: return
 
@@ -30,7 +31,7 @@ object PlatformEffects {
             val id = BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id ?: continue
             if (SMOKE_BLOCK_ID !in id) continue
 
-            val puff = Vector3d(x + 0.5, y + 1.0, z + 0.5).sub(pivot).rotateX(pitch.toDouble()).rotateY(yaw.toDouble()).add(position)
+            val puff = Vector3d(x + 0.5, y + 1.0, z + 0.5).sub(pivot).orient(rotation).add(position)
             ParticleUtil.spawnParticleEffect(SMOKE_PARTICLE_ID, puff, store)
         }
     }

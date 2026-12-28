@@ -20,6 +20,7 @@ import kotlin.math.sqrt
 // blocks per second, per second
 private const val GRAVITY = 20.0
 private const val TURN_SPEED = 6f
+
 // give up falling after this many seconds
 private const val MAX_AIR_TIME = 5.0
 
@@ -28,16 +29,18 @@ private const val ACCEL_TIME = 4.0 // seconds from stopped to full speed
 private const val GAP = 4.0 // blocks between platform centers
 private const val SMOKE_INTERVAL = 0.1f
 private const val EFFECT_INTERVAL = 2 // rails per clack; higher is quieter
+private const val CRUISE_SPEED = 8.0
+
+/** Rotates a train-local offset (in place) to match the train. */
+fun Vector3d.orient(rotation: Rotation3f): Vector3d = rotateZ(rotation.roll().toDouble()).rotateX(rotation.pitch().toDouble()).rotateY(rotation.yaw().toDouble())
 
 class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
     data class Route(
         var points: List<Vector3d>? = null,
         var index: Int = 0,
-        var velocity: Vector3d = Vector3d(8.0, 0.0, 0.0),
+        var velocity: Vector3d = Vector3d(0.0, 0.0, 0.0),
         var airTime: Double = 0.0,
-        var yaw: Float = 0f,
-        var pitch: Float = 0f,
         var shaker: PlatformShaker = PlatformShaker(),
         var grid: ChunkGrid? = null,
         var fuelTimer: Float = 0f,
@@ -55,6 +58,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         var wheelSpin: Float = 0f,
         var chuffTimer: Float = 0f,
         var railCount: Int = 0,
+        var baseYaw: Float? = null,
     ) : Component<EntityStore> {
         override fun clone() = copy(velocity = Vector3d(velocity), shaker = shaker.copy(), trail = trail.toMutableList(), hadEngine = hadEngine, gridRef = gridRef, pivot = Vector3d(pivot))
     }
@@ -92,8 +96,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
             if (route.isPowered) {
                 route.throttle += (1.0 - route.throttle).coerceIn(-step, step)
-            }
-            else {
+            } else {
                 route.throttle += (-route.throttle).coerceIn(-step, step)
             }
 
@@ -112,14 +115,14 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             }
         }
 
-        PlatformWheels.update(route, position, moved, store, commands)
-        route.shaker.apply(position, dt.toDouble() * 0.5, route.throttle)
         turnTowardsVelocity(route, transform.rotation, dt)
+        PlatformWheels.update(route, transform.rotation, position, moved, store, commands)
+        route.shaker.apply(position, dt.toDouble() * 0.5, route.throttle)
 
         route.smokeTimer -= dt
         if (route.smokeTimer <= 0f) {
             route.smokeTimer = if (route.isPowered) SMOKE_INTERVAL else SMOKE_INTERVAL * 10f
-            route.grid?.let { PlatformEffects.smoke(it, route.pivot, position, route.yaw, route.pitch, store) }
+            route.grid?.let { PlatformEffects.smoke(it, route.pivot, position, transform.rotation, store) }
         }
 
         route.chuffTimer -= dt
@@ -166,14 +169,23 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     }
 
     private fun turnTowardsVelocity(route: Route, rot: Rotation3f, dt: Float) {
+        if (route.points == null && route.baseYaw == null && route.leader == null) return
+        if (hypot(route.velocity.x, route.velocity.z) < 1e-3) return // nothing horizontal to face
+        if (route.throttle <= 0.0) return // parked
+
         val v = route.velocity
-        route.yaw = turnAngle(route.yaw, atan2(-v.x, -v.z).toFloat(), TURN_SPEED * dt)
-        route.pitch = turnAngle(route.pitch, atan2(v.y, hypot(v.x, v.z)).toFloat(), TURN_SPEED * dt)
-        rot.set(route.pitch, route.yaw, 0f)
+        val heading = atan2(-v.x, -v.z).toFloat()
+        val base = route.baseYaw ?: heading.also { route.baseYaw = it }
+        val slope = atan2(v.y, hypot(v.x, v.z)).toFloat()
+        val step = TURN_SPEED * dt
+        rot.set(turnAngle(rot.pitch(), slope * cos(base), step), turnAngle(rot.yaw(), heading - base, step), turnAngle(rot.roll(), -slope * sin(base), step))
     }
 
-    private fun turnAngle(current: Float, target: Float, maxStep: Float): Float {
-        // Wrap so it always turns the short way round
+    private fun turnAngle(
+        current: Float,
+        target: Float,
+        maxStep: Float
+    ): Float { // Wrap so it always turns the short way round
         val diff = atan2(sin(target - current), cos(target - current))
         return current + diff.coerceIn(-maxStep, maxStep)
     }
@@ -275,8 +287,9 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             if (offX * offX + offZ * offZ > 0.25) continue            // too far sideways
             if (position.y > spot.y || oldY < spot.y - 0.5) continue  // above it, or well under it
 
-            val forward = v.x * dx + v.z * dz >= 0.0
-            val speed = sqrt(v.x * v.x + v.z * v.z)
+            val flat = sqrt(v.x * v.x + v.z * v.z)
+            val forward = if (flat > 1e-3) v.x * dx + v.z * dz >= 0.0 else if (dx != 0.0) dx > 0.0 else dz < 0.0
+            val speed = if (flat > 1e-3) flat else CRUISE_SPEED
             val scale = (if (forward) speed else -speed) / a.distance(b)
 
             position.set(spot)

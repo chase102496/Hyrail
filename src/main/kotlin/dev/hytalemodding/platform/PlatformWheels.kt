@@ -1,6 +1,7 @@
 package dev.hytalemodding.platform
 
 import com.hypixel.hytale.component.*
+import com.hypixel.hytale.math.vector.Rotation3f
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
 import com.hypixel.hytale.server.core.entity.entities.BlockEntity
 import com.hypixel.hytale.server.core.modules.entity.DespawnComponent
@@ -92,7 +93,7 @@ object PlatformWheels {
         }
     }
 
-    fun update(route: PlatformMotion.Route, position: Vector3d, moved: Double, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>) {
+    fun update(route: PlatformMotion.Route, rotation: Rotation3f, position: Vector3d, moved: Double, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>) {
         val grid = route.grid ?: return
         val wheels = route.wheels ?: spawn(grid, route.pivot, position, store, commands)?.also { route.wheels = it } ?: return
         route.wheelSpin -= (moved / WHEEL_RADIUS * WHEEL_SCALE).toFloat()
@@ -100,13 +101,13 @@ object PlatformWheels {
         for (wheel in wheels) {
             if (!wheel.ref.isValid) continue
             val transform = store.getComponent(wheel.ref, TransformComponent.getComponentType()) ?: continue
-            val pitch = (route.pitch + route.wheelSpin).toDouble()
+            val pitch = (rotation.pitch() + route.wheelSpin).toDouble()
             val roll = -wheel.side * (PI / 2)
-            val hub = Vector3d(wheel.local).rotateX(route.pitch.toDouble()).rotateY(route.yaw.toDouble()).add(position)
-            val toCenter = Vector3d(WHEEL_CENTER).mul(WHEEL_SCALE.toDouble()).rotateZ(roll).rotateX(pitch).rotateY(route.yaw.toDouble())
+            val hub = Vector3d(wheel.local).orient(rotation).add(position)
+            val toCenter = Vector3d(WHEEL_CENTER).mul(WHEEL_SCALE.toDouble()).rotateZ(roll).rotateX(pitch).rotateY(rotation.yaw().toDouble())
 
             transform.position.set(hub.sub(toCenter))
-            transform.rotation.set(pitch.toFloat(), route.yaw, roll.toFloat())
+            transform.rotation.set(pitch.toFloat(), rotation.yaw(), roll.toFloat())
         }
     }
 }

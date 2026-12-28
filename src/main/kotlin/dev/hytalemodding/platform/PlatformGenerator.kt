@@ -1,7 +1,9 @@
 package dev.hytalemodding.platform
 
 import com.hypixel.hytale.component.Holder
+import com.hypixel.hytale.math.util.ChunkUtil
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
+import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockComponentSection
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import com.hypixel.hytale.server.core.universe.world.worldgen.GenerationContext
@@ -15,6 +17,11 @@ class PlatformGenerator(private val blocks: List<PlatformBlock>) : VoidWorldGen(
 
         val holder = ChunkStore.REGISTRY.newHolder()
         holder.putComponent(BlockSection.getComponentType(), section)
+
+        val components = BlockComponentSection()
+        for (block in blocks) block.contents?.let { components.addBlockHolder(ChunkUtil.indexBlock(block.x, block.y, block.z), it.clone()) }
+        holder.putComponent(BlockComponentSection.getComponentType(), components)
+
         return WorkItem.completed(holder)
     }
 }

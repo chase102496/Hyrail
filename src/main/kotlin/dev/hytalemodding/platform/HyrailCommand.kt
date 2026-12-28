@@ -8,5 +8,6 @@ class HyRailCommand : AbstractCommandCollection("hyrail", "HyRail commands") {
         addSubCommand(HyrailCommandClear())
         addSubCommand(HyrailCommandSave())
         addSubCommand(HyrailCommandLoad())
+        addSubCommand(HyrailCommandPlace())
     }
 }

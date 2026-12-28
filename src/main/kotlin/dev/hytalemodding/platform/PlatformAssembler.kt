@@ -3,12 +3,14 @@ package dev.hytalemodding.platform
 import com.hypixel.hytale.component.*
 import com.hypixel.hytale.math.vector.Rotation3f
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
+import com.hypixel.hytale.server.core.modules.block.BlockEntity
 import com.hypixel.hytale.server.core.modules.entity.chunkgrid.ChunkGridAttachment
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
 import com.hypixel.hytale.server.core.modules.entity.hitboxcollision.HitboxCollision
 import com.hypixel.hytale.server.core.modules.entity.hitboxcollision.HitboxCollisionConfig
 import com.hypixel.hytale.server.core.modules.entity.tracker.NetworkId
 import com.hypixel.hytale.server.core.universe.world.World
+import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockComponentSection
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.storage.*
 import org.joml.Vector3d
@@ -86,11 +88,14 @@ object PlatformAssembler {
         val bottom = found.values.minOf { it.y }
         val position = Vector3d(gold.x + 0.5, (gold.y - CENTER + bottom).toDouble(), gold.z + 0.5)
 
-        for (at in found.keys) {
-            val ref = world.chunkStore.getChunkSectionReferenceAtBlock(at.x, at.y, at.z) ?: continue
-            val section = world.chunkStore.store.getComponent(ref, BlockSection.getComponentType()) ?: continue
+        val store = world.chunkStore.store
+        val blocks = found.mapNotNull { (at, block) ->
+            val ref = world.chunkStore.getChunkSectionReferenceAtBlock(at.x, at.y, at.z) ?: return@mapNotNull null
+            val section = store.getComponent(ref, BlockSection.getComponentType()) ?: return@mapNotNull null
+            val contents = store.getComponent(ref, BlockComponentSection.getComponentType())?.let { BlockEntity.takeBlockEntity(store, it, at.x, at.y, at.z) }
             section.set(at.x, at.y, at.z, 0, 0, 0)
+            block.copy(contents = contents)
         }
-        spawn(world.entityStore.store, world, position, found.values.toList(), Vector3d(CENTER + 0.5, bottom.toDouble(), CENTER + 0.5))
+        spawn(world.entityStore.store, world, position, blocks, Vector3d(CENTER + 0.5, bottom.toDouble(), CENTER + 0.5))
     }
 }

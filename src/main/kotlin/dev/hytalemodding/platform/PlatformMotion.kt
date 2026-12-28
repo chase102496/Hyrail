@@ -16,6 +16,7 @@ import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import org.joml.Vector3d
 import kotlin.math.PI
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.hypot
@@ -29,15 +30,13 @@ private const val TURN_SPEED = 6f
 private const val MAX_FALL_SPEED = 25.0 // faster could skip through a floor in one tick
 private val CELL_BOX_AIR get() = Box(-0.4, -0.4, -0.4, 0.4, 0.4, 0.4)
 
-// give up falling after this many seconds
-private const val MAX_AIR_TIME = 5.0
-
 private const val BURN_TIME = 15f
 private const val ACCEL_TIME = 4.0 // seconds from stopped to full speed
 private const val GAP = 4.0 // blocks between platform centers
 private const val SMOKE_INTERVAL = 0.1f
 private const val EFFECT_INTERVAL = 2 // rails per clack; higher is quieter
 private const val CRUISE_SPEED = 8.0
+private val SNAP_DISTANCE get() = 0.5 // how far above a rail it grabs on, in blocks
 
 /** Rotates a train-local offset (in place) to match the train. */
 fun Vector3d.orient(rotation: Rotation3f): Vector3d = rotateZ(rotation.roll().toDouble()).rotateX(rotation.pitch().toDouble()).rotateY(rotation.yaw().toDouble())
@@ -112,15 +111,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
                 route.throttle += (-route.throttle).coerceIn(-step, step)
             }
 
-            if (route.points != null) {
-                ride(route, world, position, dt.toDouble() * route.throttle)
-            }
-            else if (isHittingWall(route, world, position, transform.rotation)) {
-                route.throttle = 0.0
-            }
-            else {
-                fly(route, world, position, transform.rotation, dt.toDouble())
-            }
+            if (route.points == null) fly(route, world, position, transform.rotation, dt.toDouble())
+            else ride(route, world, position, dt.toDouble() * route.throttle)
         }
 
         val moved = route.truePosition?.distance(position) ?: 0.0
@@ -183,7 +175,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         if (route.cells.isEmpty()) route.grid?.let { route.cells = findCells(it, route.pivot) }
         if (route.cells.isEmpty()) return // blocks not loaded yet, try again next tick
 
-        if (route.airTime > MAX_AIR_TIME) return
         route.airTime += dt
 
         val old = Vector3d(position)
@@ -191,16 +182,15 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         v.y = maxOf(v.y - GRAVITY * dt, -MAX_FALL_SPEED)
         position.set(position.x + v.x * dt, position.y + v.y * dt, position.z + v.z * dt)
 
-        if (v.y <= 0.0) { // only land on the way down
-            for (dy in listOf(1.0, 0.0, -1.0)) {
-                val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z) ?: continue
-                if (tryLand(route, position, old.y, rail)) return
-            }
+        for (dy in 1 downTo -ceil(SNAP_DISTANCE).toInt()) { // highest rail first, up to 3 blocks under us
+            val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z) ?: continue
+            if (tryLand(route, position, rail)) return
         }
 
         if (isBlocked(route, world, position, rotation)) {
             position.set(old)
             v.zero()
+            rotation.set(0f, rotation.yaw(), 0f)
         }
     }
 
@@ -233,7 +223,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         }
     }
 
-    private fun tryLand(route: Route, position: Vector3d, oldY: Double, rail: List<Vector3d>): Boolean {
+    private fun tryLand(route: Route, position: Vector3d, rail: List<Vector3d>): Boolean {
+
         val v = route.velocity
 
         for (i in 0 until rail.size - 1) {
@@ -249,10 +240,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             if (t < 0.0 || t >= 1.0) continue
 
             val spot = along(a, b, t)
-            val offX = position.x - spot.x
-            val offZ = position.z - spot.z
-            if (offX * offX + offZ * offZ > 0.25) continue            // too far sideways
-            if (position.y > spot.y || oldY < spot.y - 0.5) continue  // above it, or well under it
+            if (position.y - spot.y > SNAP_DISTANCE) continue
 
             val flat = sqrt(v.x * v.x + v.z * v.z)
             // pivot is under the gold block, so this points from the middle of the build to the gold
@@ -296,7 +284,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     private fun turnTowardsVelocity(route: Route, rot: Rotation3f, dt: Float) {
         if (route.points == null && route.baseYaw == null && route.leader == null) return
         if (hypot(route.velocity.x, route.velocity.z) < 1e-3) return // nothing horizontal to face
-        if (route.throttle <= 0.0) return // parked
+        //if (route.throttle <= 0.0) return // parked
 
         val v = route.velocity
         val heading = atan2(-v.x, -v.z).toFloat()
@@ -352,10 +340,14 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         return isBlocked(route, world, ahead, rotation)
     }
 
-    private fun isBlocked(route: Route, world: World, at: Vector3d, rotation: Rotation3f) = route.cells.any {
-        val spot = Vector3d(it).orient(rotation).add(at)
-        CollisionModule.get().validatePosition(world, CELL_BOX_AIR, spot, CollisionResult()) == CollisionModule.VALIDATE_INVALID
+    private fun isBlocked(route: Route, world: World, at: Vector3d, rotation: Rotation3f): Boolean {
+        val spots = route.cells.map { Vector3d(it).orient(rotation).add(at) }
+        if (spots.any { isNearRail(world, it) }) return false // rails always win
+
+        return spots.any { CollisionModule.get().validatePosition(world, CELL_BOX_AIR, it, CollisionResult()) == CollisionModule.VALIDATE_INVALID }
     }
+
+    private fun isNearRail(world: World, spot: Vector3d) = (-1..1).any { PlatformRailCalc.pointsAt(world, floor(spot.x).toInt(), floor(spot.y).toInt() + it, floor(spot.z).toInt()) != null }
 
     private fun checkStation(route: Route, world: World, rail: List<Vector3d>) {
         val middle = along(rail.first(), rail.last(), 0.5)

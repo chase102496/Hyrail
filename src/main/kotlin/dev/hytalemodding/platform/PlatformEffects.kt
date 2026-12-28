@@ -1,8 +1,11 @@
 package dev.hytalemodding.platform
 
 import com.hypixel.hytale.component.Store
+import com.hypixel.hytale.protocol.SoundCategory
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
+import com.hypixel.hytale.server.core.asset.type.soundevent.config.SoundEvent
 import com.hypixel.hytale.server.core.universe.world.ParticleUtil
+import com.hypixel.hytale.server.core.universe.world.SoundUtil
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
@@ -14,13 +17,16 @@ private const val SMOKE_BLOCK_ID = "Metal_Goblin_Iron_Pipe_Large_Mouthpiece"
 object PlatformEffects {
     // --- Public --- //
 
+    fun play(sound: String, position: Vector3d, store: Store<EntityStore>) {
+        SoundUtil.playSoundEvent3d(SoundEvent.getAssetMap().getIndex(sound), SoundCategory.SFX, position, store)
+    }
+
     /** Puffs smoke from every furnace on the train. */
-    fun smoke(grid: ChunkGrid, position: Vector3d, yaw: Float, pitch: Float, store: Store<EntityStore>) {
+    fun smoke(grid: ChunkGrid, pivot: Vector3d, position: Vector3d, yaw: Float, pitch: Float, store: Store<EntityStore>) {
         val ref = grid.getChunkSectionReference(0, 0, 0) ?: return
         val section = grid.store.getComponent(ref, BlockSection.getComponentType()) ?: return
-        val pivot = Vector3d(OFFSET + SIZE / 2.0, OFFSET.toDouble(), OFFSET + SIZE / 2.0)
 
-        for (x in 0 until 31) for (y in 0 until 32) for (z in 0 until 32) {
+        for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
             val id = BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id ?: continue
             if (SMOKE_BLOCK_ID !in id) continue
 

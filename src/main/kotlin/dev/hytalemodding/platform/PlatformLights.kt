@@ -19,22 +19,16 @@ object PlatformLights {
 
     // --- Public --- //
 
-    fun turnOff(grid: ChunkGrid, at: Vector3i) {
-        val section = section(grid) ?: return
-        val id = idAt(section, at.x, at.y, at.z) ?: return
-        val offId = BlockType.getAssetMap().getIndex("*${id.removePrefix("*")}$OFF")
-        if (offId != AssetMapWithIndexes.NOT_FOUND) section.set(at.x, at.y, at.z, offId, section.getRotationIndex(at.x, at.y, at.z), section.getFiller(ChunkUtil.indexBlock(at.x, at.y, at.z)))
-    }
-
-    fun findSwitch(grid: ChunkGrid): Vector3i? {
+    fun findEngine(grid: ChunkGrid): Vector3i? {
         val section = section(grid) ?: return null
-        for (x in 0 until 32) for (y in 0 until 31) for (z in 0 until 32) if (idAt(section, x, y, z) == "Rock_Gold_Brick_Smooth") return Vector3i(x, y + 1, z)
+        for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) if (idAt(section, x, y, z)?.contains(ENGINE_BLOCK) == true) return Vector3i(x, y, z)
         return null
     }
 
-    fun isOn(grid: ChunkGrid, at: Vector3i): Boolean {
-        val id = section(grid)?.let { idAt(it, at.x, at.y, at.z) } ?: return false
-        return isLight(id) && !id.endsWith(OFF)
+    fun isOn(grid: ChunkGrid, at: Vector3i): Boolean = section(grid)?.let { idAt(it, at.x, at.y, at.z) }?.endsWith("_State_Definitions_On") == true
+
+    fun turnOff(grid: ChunkGrid, at: Vector3i) {
+        section(grid)?.set(at.x, at.y, at.z, BlockType.getAssetMap().getIndex(ENGINE_BLOCK), 0, 0)
     }
 
     private fun isLight(id: String): Boolean = id.endsWith(OFF) || BlockType.getAssetMap().getIndex("*$id$OFF") != AssetMapWithIndexes.NOT_FOUND
@@ -43,7 +37,7 @@ object PlatformLights {
         val section = section(grid) ?: return
         val blocks = BlockType.getAssetMap()
 
-        for (x in 0 until 32) for (y in 0 until 32) for (z in 0 until 32) {
+        for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
             if (skip != null && skip.equals(x, y, z)) continue
             val id = idAt(section, x, y, z) ?: continue
             if (!isLight(id) || id.endsWith(OFF) != isOn) continue

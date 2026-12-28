@@ -7,6 +7,7 @@ import com.hypixel.hytale.math.vector.Rotation3f
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
 import com.hypixel.hytale.server.core.universe.world.World
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Vector3d
 import kotlin.math.atan2
@@ -26,6 +27,7 @@ private const val BURN_TIME = 15f
 private const val ACCEL_TIME = 4.0 // seconds from stopped to full speed
 private const val GAP = 4.0 // blocks between platform centers
 private const val SMOKE_INTERVAL = 0.1f
+private const val EFFECT_INTERVAL = 2 // rails per clack; higher is quieter
 
 class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
@@ -46,8 +48,15 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         var trail: MutableList<Vector3d> = mutableListOf(),
         var checkTimer: Float = 0f,
         var smokeTimer: Float = 0f,
+        var hadEngine: Boolean = false,
+        var gridRef: Ref<ChunkStore>? = null,
+        var pivot: Vector3d = Vector3d(),
+        var wheels: MutableList<Wheel>? = null,
+        var wheelSpin: Float = 0f,
+        var chuffTimer: Float = 0f,
+        var railCount: Int = 0,
     ) : Component<EntityStore> {
-        override fun clone() = copy(velocity = Vector3d(velocity), shaker = shaker.copy(), trail = trail.toMutableList())
+        override fun clone() = copy(velocity = Vector3d(velocity), shaker = shaker.copy(), trail = trail.toMutableList(), hadEngine = hadEngine, gridRef = gridRef, pivot = Vector3d(pivot))
     }
 
     companion object {
@@ -77,6 +86,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             if (route.checkTimer <= 0f) {
                 route.checkTimer = 1f
                 route.grid?.let { updatePower(route, it) }
+                PlatformWheels.refresh(route, commands) // new
             }
             val step = dt / ACCEL_TIME
 
@@ -91,14 +101,31 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             else ride(route, world, position, dt.toDouble() * route.throttle)
         }
 
+        val moved = route.truePosition?.distance(position) ?: 0.0
         route.truePosition = Vector3d(position)
+
+        if (route.leader != null) {
+            route.checkTimer -= dt
+            if (route.checkTimer <= 0f) {
+                route.checkTimer = 1f
+                PlatformWheels.refresh(route, commands)
+            }
+        }
+
+        PlatformWheels.update(route, position, moved, store, commands)
         route.shaker.apply(position, dt.toDouble() * 0.5, route.throttle)
         turnTowardsVelocity(route, transform.rotation, dt)
 
         route.smokeTimer -= dt
         if (route.smokeTimer <= 0f) {
             route.smokeTimer = if (route.isPowered) SMOKE_INTERVAL else SMOKE_INTERVAL * 10f
-            route.grid?.let { PlatformEffects.smoke(it, position, route.yaw, route.pitch, store) }
+            route.grid?.let { PlatformEffects.smoke(it, route.pivot, position, route.yaw, route.pitch, store) }
+        }
+
+        route.chuffTimer -= dt
+        if (route.isPowered && route.chuffTimer <= 0f) {
+            route.chuffTimer = (1.2f - 0.9f * route.throttle.toFloat()) * EFFECT_INTERVAL
+            PlatformEffects.play("SFX_Emit_Goblin_Steam_A", position, store) // or SFX_Emit_Goblin_Steam_B
         }
     }
 
@@ -127,16 +154,15 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     }
 
     private fun updatePower(route: Route, grid: ChunkGrid) {
-        val switch = PlatformLights.findSwitch(grid)
-        val isSwitchedOn = switch == null || PlatformLights.isOn(grid, switch)
-
+        val engine = PlatformLights.findEngine(grid)
+        val isSwitchedOn = engine == null || PlatformLights.isOn(grid, engine)
         if (isSwitchedOn) {
             route.fuelTimer -= 1f
             if (route.fuelTimer <= 0f && PlatformFuel.eatWood(grid)) route.fuelTimer = BURN_TIME
         }
 
         route.isPowered = isSwitchedOn && route.fuelTimer > 0f
-        PlatformLights.setAll(grid, route.isPowered, switch)
+        PlatformLights.setAll(grid, route.isPowered, null)
     }
 
     private fun turnTowardsVelocity(route: Route, rot: Rotation3f, dt: Float) {
@@ -192,7 +218,10 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             next = next.reversed()
         }
 
-        if (next != null) checkStation(route, world, next)
+        if (next != null) {
+            if (++route.railCount % EFFECT_INTERVAL == 0) PlatformEffects.play("SFX_Stone_Walk", position, world.entityStore.store)
+            checkStation(route, world, next)
+        }
 
         route.points = next   // null means we launch, keeping our velocity
         route.index = 0
@@ -218,11 +247,10 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     private fun checkStation(route: Route, world: World, rail: List<Vector3d>) {
         val middle = along(rail.first(), rail.last(), 0.5)
         val below = PlatformRailCalc.blockIdAt(world, floor(middle.x).toInt(), floor(middle.y).toInt() - 1, floor(middle.z).toInt())
-        if (below != "Rock_Gold_Brick_Smooth") return
+        if (below != ENGINE_BLOCK) return
 
         val grid = route.grid ?: return
-        val switch = PlatformLights.findSwitch(grid) ?: return
-        PlatformLights.turnOff(grid, switch)
+        PlatformLights.findEngine(grid)?.let { PlatformLights.turnOff(grid, it) }
         route.checkTimer = 0f // react this tick, not up to a second later
     }
 

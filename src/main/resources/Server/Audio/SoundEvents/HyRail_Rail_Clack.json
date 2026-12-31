@@ -1,0 +1,12 @@
+{
+  "Volume": 0,
+  "MaxDistance": 32,
+  "StartAttenuationDistance": 4,
+  "Layers": [
+    {
+      "Files": [
+        "Sounds/HyRail/HyRail_Rail_Clack.ogg"
+      ]
+    }
+  ]
+}

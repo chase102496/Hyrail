@@ -13,7 +13,10 @@ import com.hypixel.hytale.server.core.universe.world.World
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.PI
+import kotlin.math.abs
 import org.joml.Vector3d
+
+private const val MIN_BUMP_SPEED = 0.5 // blocks per second
 
 /**
  * Coupled cars form a chain: each follower remembers the id of the car directly ahead of it.
@@ -197,6 +200,45 @@ class PlatformTrains : RefSystem<EntityStore>() {
             val cars = if (b.size == 1 || endB == b.last()) b + fromA else fromA.reversed() + b
             arrange(world, cars)
             handOver(world, b.first(), cars.first())
+        }
+
+        /** Couples a moving train to any car it has run up to. */
+        fun collide(world: World, car: Ref<EntityStore>) {
+            if (!car.isValid) return
+            val mover = route(world, car) ?: return
+            if (mover.leaderId != null || mover.velocity.length() * mover.throttle < MIN_BUMP_SPEED) return
+            val heading = Vector3d(mover.velocity.x, 0.0, mover.velocity.z)
+            if (heading.lengthSquared() < 1e-6) return
+            heading.normalize()
+            val from = position(world, car)
+
+            for (other in PlatformBreaker.findTrains(world)) {
+                if (other == car) continue
+                val target = route(world, other) ?: continue
+                val to = position(world, other).sub(from)
+                val distance = to.x * heading.x + to.z * heading.z
+                if (distance <= 0.0 || abs(to.x * heading.z - to.z * heading.x) > 1.5 || abs(to.y) > 2.0) continue
+
+                // Link while there is still just room for the chain, so the cars never overlap
+                val facing = PlatformChain.forward(target)
+                val isFacingUs = facing.x * to.x + facing.z * to.z < 0.0
+                val targetEnds = PlatformChain.ends(target)
+                val reach = PlatformChain.ends(mover).front + if (isFacingUs) targetEnds.front else targetEnds.back
+                if (distance > reach + COUPLE_GAP) continue
+
+                val mine = consist(world, car)
+                if (other in mine) continue
+                val theirs = consist(world, other)
+                if (other != theirs.first() && other != theirs.last()) continue // only end cars can be coupled
+
+                // The far end of the train that was hit leads, so it all carries on the way we were going
+                val cars = (if (other == theirs.first()) theirs.reversed() else theirs) + mine
+                val throttle = mover.throttle
+                arrange(world, cars)
+                handOver(world, car, cars.first())
+                route(world, cars.first())?.let { it.throttle = maxOf(it.throttle, throttle) }
+                return
+            }
         }
 
         /** Splits two neighbouring cars. False if they are not neighbours. */

@@ -234,6 +234,13 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         val position = transform.position
         val world = store.externalData.world
 
+        // A train with no blocks is nothing. Data we couldn't read is not the same as no blocks
+        if (route.unreadData == null && route.savedBlocks.isEmpty()) {
+            val ref = chunk.getReferenceTo(index)
+            world.execute { if (ref.isValid) PlatformBreaker.remove(world, ref) }
+            return
+        }
+
         if (route.grid == null && route.savedBlocks.isNotEmpty()) {
             val created = PlatformAssembler.createGrid(world, route.savedBlocks, route.pivot)
             if (created != null) {
@@ -269,11 +276,18 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             val step = dt / ACCEL_TIME
 
             tickStop(route, chunk.getReferenceTo(index), world, dt)
+            val wasRolling = route.throttle > 0.0
 
             if (route.isPowered) {
                 route.throttle += (1.0 - route.throttle).coerceIn(-step, step)
             } else {
                 route.throttle += (-route.throttle).coerceIn(-step / route.brakeFactor, step / route.brakeFactor)
+            }
+
+            if (wasRolling && route.throttle <= 0.0) PlatformEffects.play("HyRail_Train_Hiss", position, store)
+            if (route.throttle > 0.0 && route.points != null) {
+                val ref = chunk.getReferenceTo(index)
+                world.execute { PlatformTrains.collide(world, ref) }
             }
 
             if (route.isLoading) rejoinRail(route, world, position)
@@ -297,11 +311,16 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         }
 
         turnTowardsVelocity(route, transform.rotation, dt)
-        val ahead = route.leader?.takeIf { it.isValid }?.let { store.getComponent(it, routeType) }
-        if (ahead != null) PlatformChain.update(route, position, ahead, store, commands)
-        else PlatformChain.despawn(route, commands)
         PlatformWheels.update(route, transform.rotation, position, moved, store, commands)
         route.shaker.apply(position, dt.toDouble() * 0.5, route.throttle)
+
+        // After the shake, so the chain bounces with both cars
+        val leadRef = route.leader?.takeIf { it.isValid }
+        val ahead = leadRef?.let { store.getComponent(it, routeType) }
+        val leadTransform = leadRef?.let { store.getComponent(it, TransformComponent.getComponentType()) }
+        if (ahead != null && leadTransform != null) {
+            PlatformChain.update(route, position, transform.rotation, ahead, leadTransform.position, leadTransform.rotation, store, commands)
+        } else PlatformChain.despawn(route, commands)
 
         route.smokeTimer -= dt
         if (route.smokeTimer <= 0f) {
@@ -312,7 +331,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         route.chuffTimer -= dt
         if (route.isPowered && route.chuffTimer <= 0f) {
             route.chuffTimer = (1.2f - 0.9f * route.throttle.toFloat()) * EFFECT_INTERVAL
-            PlatformEffects.play("SFX_Emit_Goblin_Steam_A", position, store)
+            PlatformEffects.play("HyRail_Steam_Chuff", position, store)
         }
     }
 
@@ -564,7 +583,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         }
 
         if (next != null) {
-            if (++route.railCount % EFFECT_INTERVAL == 0) PlatformEffects.play("SFX_Stone_Walk", position, world.entityStore.store)
+            if (++route.railCount % EFFECT_INTERVAL == 0) PlatformEffects.play("HyRail_Rail_Clack", position, world.entityStore.store)
             checkStop(route, world, next, ref)
         }
 

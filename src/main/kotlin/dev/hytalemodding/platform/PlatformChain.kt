@@ -22,7 +22,8 @@ private const val CHAIN_BLOCK = "Deco_Iron_Chains_Vertical" // one block long, s
 private const val END_GAP = 0.25 // space between a car and the chain
 private const val LINK_GAP = 0.25 // space between two links
 private const val LINK = 1.0 // length of one chain block
-private const val COUPLE_GAP = 2 * LINK + LINK_GAP + 2 * END_GAP // open space between two cars
+private const val LINKS = 2 // always the same, so links are never respawned mid-drive
+const val COUPLE_GAP = 2 * LINK + LINK_GAP + 2 * END_GAP // open space between two cars
 private const val DEFAULT_HALF = 2.0 // used until a car's blocks are known
 
 /** How far a car reaches from its center along the track, and where the chain hooks on. */
@@ -62,31 +63,57 @@ object PlatformChain {
         route.chain.clear()
     }
 
-    /** Stretches the chain from this follower to the car ahead, adding or removing links to fit. */
-    fun update(route: PlatformMotion.Route, position: Vector3d, ahead: PlatformMotion.Route, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>) {
-        val leadPosition = ahead.truePosition ?: return
-        val flat = Vector3d(leadPosition.x - position.x, 0.0, leadPosition.z - position.z)
-        if (flat.lengthSquared() < 1e-4) return
-        flat.normalize()
+    /** The way this car drives, before the train's rotation is applied. */
+    fun forward(route: PlatformMotion.Route): Vector3d {
+        val base = (route.baseYaw ?: 0f).toDouble()
+        return Vector3d(-sin(base), 0.0, -cos(base))
+    }
 
+    /** A point on a car, tilted and turned with it. */
+    private fun hook(route: PlatformMotion.Route, along: Double, height: Double, rotation: Rotation3f, position: Vector3d): Vector3d =
+        forward(route).mul(along).add(0.0, height, 0.0).orient(rotation).add(position)
+
+    /** Height of the track halfway between the two cars. */
+    private fun trackMiddle(trail: List<Vector3d>): Double? {
+        var left = (1 until trail.size).sumOf { trail[it - 1].distance(trail[it]) } / 2
+        for (i in 1 until trail.size) {
+            val length = trail[i - 1].distance(trail[i])
+            if (length >= left && length > 0.0) return trail[i - 1].y + (trail[i].y - trail[i - 1].y) * left / length
+            left -= length
+        }
+        return null
+    }
+
+    /** Hangs the chain between this follower and the car ahead. */
+    fun update(
+        route: PlatformMotion.Route, position: Vector3d, rotation: Rotation3f,
+        ahead: PlatformMotion.Route, leadPosition: Vector3d, leadRotation: Rotation3f,
+        store: Store<EntityStore>, commands: CommandBuffer<EntityStore>,
+    ) {
         val own = ends(route)
         val lead = ends(ahead)
-        // Where the two cars' faces are
-        val start = Vector3d(flat).mul(own.hookFront).add(position).add(0.0, own.hookHeight, 0.0)
-        val end = Vector3d(flat).mul(-lead.hookBack).add(leadPosition).add(0.0, lead.hookHeight, 0.0)
+        val start = hook(route, own.hookFront, own.hookHeight, rotation, position)
+        val end = hook(ahead, -lead.hookBack, lead.hookHeight, leadRotation, leadPosition)
 
         val line = Vector3d(end).sub(start)
-        val length = line.length()
-        if (length < 1e-3) return
-        line.div(length)
+        if (line.lengthSquared() < 1e-6) return
+        line.normalize()
         val middle = Vector3d(start).add(end).mul(0.5)
+        // Over the top of a slope a straight line would dip into the track, so ride up with it
+        trackMiddle(route.trail)?.let { middle.y = maxOf(middle.y, it + own.hookHeight) }
 
-        val count = ((length - LINK_GAP + 0.1) / (LINK + LINK_GAP)).toInt().coerceIn(1, 32)
-        if (route.chain.size != count || route.chain.any { !it.isValid }) {
+        // A chain looks the same both ways round. Pointing it upward keeps the tilt within what the game can draw
+        val up = if (line.y < 0.0) Vector3d(line).negate() else line
+        val rotationOfLink = Rotation3f((PI / 2 - asin(up.y.coerceIn(-1.0, 1.0))).toFloat(), atan2(up.x, up.z).toFloat(), 0f)
+        // The game draws these centered on their position, so place each by its middle
+        fun place(i: Int) = Vector3d(line).mul((i - (LINKS - 1) / 2.0) * (LINK + LINK_GAP)).add(middle)
+
+        if (route.chain.size != LINKS || route.chain.any { !it.isValid }) {
             despawn(route, commands)
             val time = store.getResource(TimeResource.getResourceType())
-            repeat(count) {
-                val holder = BlockEntity.assembleDefaultBlockEntity(time, CHAIN_BLOCK, Vector3d(start))
+            repeat(LINKS) { i ->
+                val holder = BlockEntity.assembleDefaultBlockEntity(time, CHAIN_BLOCK, place(i))
+                holder.getComponent(TransformComponent.getComponentType())?.rotation?.set(rotationOfLink.pitch(), rotationOfLink.yaw(), 0f)
                 holder.tryRemoveComponent(DespawnComponent.getComponentType())
                 holder.addComponent(NetworkId.getComponentType(), NetworkId(store.externalData.takeNextNetworkId()))
                 holder.addComponent(EntityStore.REGISTRY.nonSerializedComponentType, NonSerialized.get())
@@ -94,15 +121,13 @@ object PlatformChain {
                 holder.putComponent(EntityScaleComponent.getComponentType(), EntityScaleComponent(1f))
                 route.chain.add(commands.addEntity(holder, AddReason.SPAWN))
             }
-            return // they can be moved from the next tick
+            return
         }
 
-        val rotation = Rotation3f((PI / 2 - asin(line.y.coerceIn(-1.0, 1.0))).toFloat(), atan2(line.x, line.z).toFloat(), 0f)
         route.chain.forEachIndexed { i, ref ->
             val transform = store.getComponent(ref, TransformComponent.getComponentType()) ?: return@forEachIndexed
-            // The game draws these centered on their position, so place each by its middle
-            transform.position.set(line).mul((i - (count - 1) / 2.0) * (LINK + LINK_GAP)).add(middle)
-            transform.rotation.set(rotation.pitch(), rotation.yaw(), rotation.roll())
+            transform.position.set(place(i))
+            transform.rotation.set(rotationOfLink.pitch(), rotationOfLink.yaw(), 0f)
         }
     }
 }

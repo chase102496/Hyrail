@@ -21,7 +21,7 @@ import kotlin.math.max
 const val BOUNDS = 32 // Total building size
 private const val MAX_REACH = 12 // blocks from the gold block, in any direction
 private const val CENTER = 15    // where the gold block lands in the 32-block grid
-const val ENGINE_BLOCK = "Rock_Gold_Brick_Smooth"
+const val ENGINE_BLOCK = "Hyralium_Core"
 
 object PlatformAssembler {
     private fun scan(world: World, gold: Vector3i): Map<Vector3i, PlatformBlock>? {

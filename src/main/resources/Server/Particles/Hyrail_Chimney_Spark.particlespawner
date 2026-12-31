@@ -1,0 +1,76 @@
+{
+  "RenderMode": "BlendAdd",
+  "ParticleRotationInfluence": "Billboard",
+  "LightInfluence": 0,
+  "MaxConcurrentParticles": 6,
+  "SpawnRate": {
+    "Min": 2,
+    "Max": 3
+  },
+  "ParticleLifeSpan": {
+    "Min": 1.0,
+    "Max": 1.2
+  },
+  "EmitOffset": {
+    "X": {
+      "Min": -0.08,
+      "Max": 0.08
+    },
+    "Z": {
+      "Min": -0.08,
+      "Max": 0.08
+    }
+  },
+  "InitialVelocity": {
+    "Speed": {
+      "Min": 0.8,
+      "Max": 1.4
+    },
+    "Pitch": {
+      "Min": 65,
+      "Max": 90
+    },
+    "Yaw": {
+      "Min": -180,
+      "Max": 180
+    }
+  },
+  "UseEmitDirection": true,
+  "SpawnBurst": false,
+  "Particle": {
+    "Texture": "Particles/Textures/Hyrail/Hyrail_Spark.png",
+    "FrameSize": {
+      "Width": 32,
+      "Height": 32
+    },
+    "ScaleRatioConstraint": "OneToOne",
+    "InitialAnimationFrame": {
+      "FrameIndex": {
+        "Min": 0,
+        "Max": 0
+      },
+      "Scale": {
+        "X": {
+          "Min": 0.08,
+          "Max": 0.14
+        }
+      },
+      "Opacity": 1,
+      "Color": "#ffd27a"
+    },
+    "Animation": {
+      "0": {
+        "Opacity": 1
+      },
+      "70": {
+        "Opacity": 0.8,
+        "Color": "#ff7a1f"
+      },
+      "100": {
+        "Opacity": 0.3
+      }
+    },
+    "SoftParticles": "Enable",
+    "UVOption": "None"
+  }
+}

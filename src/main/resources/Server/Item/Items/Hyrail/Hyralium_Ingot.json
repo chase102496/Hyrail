@@ -1,0 +1,62 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.Hyralium_Ingot.name"
+  },
+  "Categories": [
+    "Items"
+  ],
+  "ResourceTypes": [
+    {
+      "Id": "Copper_Iron_Bar"
+    }
+  ],
+  "Model": "Resources/Materials/Ingot.blockymodel",
+  "Texture": "Blocks/Hyrail/Hyralium.png",
+  "Icon": "Icons/ItemsGenerated/Ingredient_Bar_Hyralium.png",
+  "PlayerAnimationsId": "Item",
+  "IconProperties": {
+    "Scale": 1,
+    "Translation": [
+      0,
+      -3
+    ],
+    "Rotation": [
+      22.5,
+      45,
+      22.5
+    ]
+  },
+  "Tags": {
+    "Type": [
+      "Ingredient"
+    ]
+  },
+  "ItemEntity": {
+    "ParticleSystemId": null
+  },
+  "ItemSoundSetId": "ISS_Items_Ingots",
+  "DropOnDeath": true,
+  "Recipe": {
+    "TimeSeconds": 0.5,
+    "Input": [
+      {
+        "ItemId": "Ingredient_Bar_Copper",
+        "Quantity": 1
+      },
+      {
+        "ItemId": "Ingredient_Bar_Iron",
+        "Quantity": 1
+      }
+    ],
+    "OutputQuantity": 1,
+    "BenchRequirement": [
+      {
+        "Id": "Furnace",
+        "Type": "Crafting",
+        "Categories": [
+          "Workbench_Tinkering"
+        ]
+      }
+    ]
+  }
+}

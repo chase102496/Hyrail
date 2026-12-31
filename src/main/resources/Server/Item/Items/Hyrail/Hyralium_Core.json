@@ -1,0 +1,113 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.Hyralium_Core.name"
+  },
+  "Icon": "Icons/ItemsGenerated/Hyralium_Core.png",
+  "Categories": [
+    "Blocks.Metal"
+  ],
+  "Interactions": {
+    "Primary": "Block_Primary",
+    "Secondary": "Block_Secondary"
+  },
+  "PlayerAnimationsId": "Item",
+  "BlockType": {
+    "DrawType": "Model",
+    "Opacity": "Transparent",
+    "Material": "Solid",
+    "CustomModel": "Blocks/Hyrail/Hyrail_Train_Core.blockymodel",
+    "CustomModelTexture": [
+      {
+        "Texture": "Blocks/Hyrail/Hyrail_Train_Core.png",
+        "Weight": 1
+      }
+    ],
+    "VariantRotation": "NESW",
+    "InteractionHint": "server.interactionHints.turnon",
+    "Interactions": {
+      "Use": {
+        "Interactions": [
+          {
+            "Type": "ChangeState",
+            "Changes": {
+              "default": "On",
+              "On": "default"
+            }
+          },
+          {
+            "Type": "HyRail_Assemble"
+          }
+        ]
+      }
+    },
+    "State": {
+      "Definitions": {
+        "On": {
+          "InteractionHint": "server.interactionHints.turnoff",
+          "CustomModelAnimation": "Blocks/Hyrail/Hyrail_Train_Core.blockyanim",
+          "Looping": true,
+          "Particles": [
+            {
+              "SystemId": "Hyrail_Chimney_Smoke",
+              "PositionOffset": {
+                "X": 0,
+                "Y": 0,
+                "Z": -0.13
+              }
+            }
+          ]
+        }
+      }
+    },
+    "Gathering": {
+      "Breaking": {
+        "GatherType": "Rocks"
+      }
+    },
+    "BlockParticleSetId": "Metal",
+    "BlockSoundSetId": "Metal",
+    "PhysicalMaterialId": "Metal",
+    "ParticleColor": "#b0673e",
+    "TextureComputedColor": "#8a5a40"
+  },
+  "IconProperties": {
+    "Scale": 0.6000000238418579,
+    "Rotation": [
+      22.5,
+      45,
+      22.5
+    ],
+    "Translation": [
+      0,
+      -13.5
+    ]
+  },
+  "ItemSoundSetId": "ISS_Items_Metal",
+  "Recipe": {
+    "TimeSeconds": 0.5,
+    "Input": [
+      {
+        "ItemId": "Hyralium_Ingot",
+        "Quantity": 10
+      },
+      {
+        "ItemId": "Ingredient_Fire_Essence",
+        "Quantity": 10
+      },
+      {
+        "ResourceTypeId": "Wood_Hardwood",
+        "Quantity": 10
+      }
+    ],
+    "OutputQuantity": 1,
+    "BenchRequirement": [
+      {
+        "Id": "Workbench",
+        "Type": "Crafting",
+        "Categories": [
+          "Workbench_Tinkering"
+        ]
+      }
+    ]
+  }
+}

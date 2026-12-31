@@ -39,7 +39,7 @@ class PlatformWrench : EntityEventSystem<EntityStore, DamageBlockEvent>(DamageBl
         val world = store.externalData.world
 
         if (grid.isMainChunkGrid) {
-            if (STOP_BLOCK in event.blockType.id && PlatformCoupling.isNewTap(player, at)) world.execute { PlatformStop.nextWait(player, grid, at) }
+            if (STOP_BLOCK in event.blockType.id) world.execute { PlatformStop.nextWait(player, grid, at) }
             if (isWrench) event.isCancelled = true
             return
         }

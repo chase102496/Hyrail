@@ -99,13 +99,66 @@ class PlatformTrains : RefSystem<EntityStore>() {
             route.isLoading = true
             route.checkTimer = 0f
             route.throttle = 0.0
+            route.stop = null
             route.trail.clear()
+        }
+
+        /** Whether the head's engine, which the whole train follows, is on. */
+        fun isEngineOn(world: World, car: Ref<EntityStore>): Boolean {
+            val grid = route(world, headOf(world.entityStore.store, car))?.grid ?: return false
+            return PlatformLights.findEngine(grid)?.let { PlatformLights.isOn(grid, it) } == true
+        }
+
+        fun setCore(route: PlatformMotion.Route, on: Boolean) {
+            val grid = route.grid ?: return
+            val engine = PlatformLights.findEngine(grid) ?: return
+            if (on) PlatformLights.turnOn(grid, engine) else PlatformLights.turnOff(grid, engine)
+        }
+
+        /** Switches the whole train. False if it has no fuel to start with. Cancels any wait at a stop. */
+        fun setEngine(world: World, car: Ref<EntityStore>, on: Boolean): Boolean {
+            val cars = consist(world, car).mapNotNull { route(world, it) }
+            val head = cars.firstOrNull() ?: return false
+            if (on && head.fuelTimer <= 0f) {
+                if (cars.none { it.grid?.let { grid -> PlatformFuel.eatWood(grid) } == true }) return false
+                head.fuelTimer = BURN_TIME
+            }
+            head.stop = null
+            cars.forEach {
+                setCore(it, on)
+                it.checkTimer = 0f
+            }
+            return true
+        }
+
+        /** Smoke and whistle from the whole train. */
+        fun horn(world: World, car: Ref<EntityStore>) {
+            val store = world.entityStore.store
+            var chimneys = 0
+            val cars = consist(world, car)
+            for (ref in cars) {
+                val route = route(world, ref) ?: continue
+                val transform = store.getComponent(ref, TransformComponent.getComponentType()) ?: continue
+                chimneys += route.grid?.let { PlatformEffects.smoke(it, route.pivot, transform.position, transform.rotation, store, true) } ?: 0
+            }
+            val front = position(world, cars.first())
+            if (chimneys == 0) PlatformEffects.burst(Vector3d(front).add(0.0, 2.0, 0.0), store)
+            PlatformEffects.play("HyRail_Train_Whistle", front, store)
+        }
+
+        /** The wait at a stop is over: turn around if asked to, then start up again. */
+        fun depart(world: World, car: Ref<EntityStore>) {
+            if (!car.isValid) return
+            val stop = route(world, car)?.stop ?: return // cancelled in the meantime
+            if (stop.turns) turn(world, car)
+            setEngine(world, consist(world, car).first(), true)
         }
 
         /** Links the cars in this order, head first. */
         private fun arrange(world: World, cars: List<Ref<EntityStore>>) {
             val head = route(world, cars.first()) ?: return
             if (head.leaderId != null) promote(head)
+            head.stop = null
             if (cars.size > 1) face(head, position(world, cars[0]).sub(position(world, cars[1])))
 
             for (i in 1 until cars.size) {
@@ -114,7 +167,7 @@ class PlatformTrains : RefSystem<EntityStore>() {
                 route.leader = null
                 route.points = null
                 route.isLoading = false
-                route.waitTimer = 0f
+                route.stop = null
                 route.trail.clear()
                 face(route, position(world, cars[i - 1]).sub(position(world, cars[i])))
             }
@@ -128,12 +181,8 @@ class PlatformTrains : RefSystem<EntityStore>() {
             val new = route(world, to) ?: return
             new.fuelTimer = maxOf(new.fuelTimer, old.fuelTimer)
             old.fuelTimer = 0f
-
-            val oldGrid = old.grid ?: return
-            val engine = PlatformLights.findEngine(oldGrid) ?: return
-            if (!PlatformLights.isOn(oldGrid, engine)) return
-            PlatformLights.turnOff(oldGrid, engine)
-            new.grid?.let { grid -> PlatformLights.findEngine(grid)?.let { PlatformLights.turnOn(grid, it) } }
+            val grid = old.grid ?: return
+            setCore(new, PlatformLights.findEngine(grid)?.let { PlatformLights.isOn(grid, it) } == true)
         }
 
         /** Joins the two chains at their closest ends. The chain of [second] leads. */
@@ -160,6 +209,7 @@ class PlatformTrains : RefSystem<EntityStore>() {
                 else -> return false
             }
             promote(rear)
+            setEngine(world, car, false)
             markDirty(world, car)
             return true
         }
@@ -167,15 +217,28 @@ class PlatformTrains : RefSystem<EntityStore>() {
         /** Drives the whole chain the other way. Null on success, otherwise why not. */
         fun turn(world: World, car: Ref<EntityStore>): String? {
             val cars = consist(world, car)
+            val head = route(world, cars.first()) ?: return "That train is gone."
+            val stop = head.stop
+            val heading = Vector3d(head.velocity)
+            val newHead: Ref<EntityStore>
+
             if (cars.size == 1) {
-                val route = route(world, cars[0]) ?: return "That train is gone."
-                if (route.velocity.lengthSquared() < 1e-6) return "This train hasn't moved yet, so there is nothing to turn around."
-                flip(route)
-                markDirty(world, cars[0])
-                return null
+                if (head.velocity.lengthSquared() < 1e-6) return "This train hasn't moved yet, so there is nothing to turn around."
+                flip(head)
+                head.stop = null
+                newHead = cars[0]
+                markDirty(world, newHead)
+            } else {
+                newHead = cars.last()
+                arrange(world, cars.reversed())
+                handOver(world, cars.first(), newHead)
             }
-            arrange(world, cars.reversed())
-            handOver(world, cars.first(), cars.last())
+
+            // Turning back from beyond a stop means driving over it again, which shouldn't count
+            if (stop != null) {
+                val past = position(world, newHead).sub(stop.at.x + 0.5, stop.at.y + 0.5, stop.at.z + 0.5)
+                if (past.x * heading.x + past.z * heading.z > 0.0) route(world, newHead)?.skipStop = stop.at
+            }
             return null
         }
 
@@ -185,7 +248,10 @@ class PlatformTrains : RefSystem<EntityStore>() {
             val behind = followerOf(world, car) ?: return
             val next = route(world, behind) ?: return
             val ahead = leaving.leaderId
-            if (ahead == null) promote(next) else {
+            if (ahead == null) {
+                promote(next)
+                setEngine(world, behind, false)
+            } else {
                 next.leaderId = ahead
                 next.leader = null
             }

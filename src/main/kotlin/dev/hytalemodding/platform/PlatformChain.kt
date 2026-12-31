@@ -14,14 +14,15 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.asin
 import kotlin.math.atan2
-import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.sin
 import org.joml.Vector3d
 
 private const val CHAIN_BLOCK = "Deco_Iron_Chains_Vertical" // one block long, standing up
-private const val CHAIN_CLIP = 0.25 // how far each end sinks into a car
-private const val COUPLE_GAP = 1.0 // open space between two cars
+private const val END_GAP = 0.25 // space between a car and the chain
+private const val LINK_GAP = 0.25 // space between two links
+private const val LINK = 1.0 // length of one chain block
+private const val COUPLE_GAP = 2 * LINK + LINK_GAP + 2 * END_GAP // open space between two cars
 private const val DEFAULT_HALF = 2.0 // used until a car's blocks are known
 
 /** How far a car reaches from its center along the track, and where the chain hooks on. */
@@ -70,15 +71,17 @@ object PlatformChain {
 
         val own = ends(route)
         val lead = ends(ahead)
-        val start = Vector3d(flat).mul(own.hookFront - CHAIN_CLIP).add(position).add(0.0, own.hookHeight, 0.0)
-        val end = Vector3d(flat).mul(-(lead.hookBack - CHAIN_CLIP)).add(leadPosition).add(0.0, lead.hookHeight, 0.0)
+        // Where the two cars' faces are
+        val start = Vector3d(flat).mul(own.hookFront).add(position).add(0.0, own.hookHeight, 0.0)
+        val end = Vector3d(flat).mul(-lead.hookBack).add(leadPosition).add(0.0, lead.hookHeight, 0.0)
 
         val line = Vector3d(end).sub(start)
         val length = line.length()
         if (length < 1e-3) return
         line.div(length)
+        val middle = Vector3d(start).add(end).mul(0.5)
 
-        val count = ceil(length - 0.05).toInt().coerceIn(1, 32)
+        val count = ((length - LINK_GAP + 0.1) / (LINK + LINK_GAP)).toInt().coerceIn(1, 32)
         if (route.chain.size != count || route.chain.any { !it.isValid }) {
             despawn(route, commands)
             val time = store.getResource(TimeResource.getResourceType())
@@ -97,9 +100,8 @@ object PlatformChain {
         val rotation = Rotation3f((PI / 2 - asin(line.y.coerceIn(-1.0, 1.0))).toFloat(), atan2(line.x, line.z).toFloat(), 0f)
         route.chain.forEachIndexed { i, ref ->
             val transform = store.getComponent(ref, TransformComponent.getComponentType()) ?: return@forEachIndexed
-            val from = if (count == 1) (length - 1.0) / 2 else i * (length - 1.0) / (count - 1)
-            // A link's origin is at its bottom end
-            transform.position.set(line).mul(from).add(start)
+            // The game draws these centered on their position, so place each by its middle
+            transform.position.set(line).mul((i - (count - 1) / 2.0) * (LINK + LINK_GAP)).add(middle)
             transform.rotation.set(rotation.pitch(), rotation.yaw(), rotation.roll())
         }
     }

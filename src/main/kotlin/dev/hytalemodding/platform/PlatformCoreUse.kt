@@ -16,8 +16,6 @@ import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Vector3i
 
-private const val ON = "_State_Definitions_On"
-
 /** F on the Core: power on and off, and only while it is a platform. */
 class PlatformCoreUse : SimpleBlockInteraction() {
     override fun interactWithBlock(world: World, commandBuffer: CommandBuffer<EntityStore>, type: InteractionType, context: InteractionContext, itemInHand: ItemStack?, chunkGrid: ChunkGrid, targetBlock: Vector3i, cooldownHandler: CooldownHandler) {
@@ -34,30 +32,12 @@ class PlatformCoreUse : SimpleBlockInteraction() {
             val id = BlockType.getAssetMap().getAsset(section.get(at.x, at.y, at.z))?.id ?: return@execute
             if (ENGINE_BLOCK !in id) return@execute
 
-            val turnOn = !id.endsWith(ON)
-            val next = BlockType.getAssetMap().getIndex(if (turnOn) "*$ENGINE_BLOCK$ON" else ENGINE_BLOCK)
-            if (!PlatformBlocks.isKnown(if (turnOn) "*$ENGINE_BLOCK$ON" else ENGINE_BLOCK)) return@execute
-            if (turnOn && !hasFuel(world, chunkGrid, player)) return@execute
-            section.set(at.x, at.y, at.z, next, section.getRotationIndex(at.x, at.y, at.z), section.getFiller(at.x, at.y, at.z))
+            // Any car's Core runs the whole train
+            val train = PlatformBreaker.findTrain(world, chunkGrid) ?: return@execute
+            if (!PlatformTrains.setEngine(world, train, !PlatformTrains.isEngineOn(world, train))) {
+                player.sendMessage(Message.raw("No fuel. It needs a chest with wood in it, on any car of the train."))
+            }
         }
-    }
-
-    /** Lights the engine from a chest on this car or one coupled behind it, or says why not. */
-    private fun hasFuel(world: World, grid: ChunkGrid, player: PlayerRef): Boolean {
-        val store = world.entityStore.store
-        val train = PlatformBreaker.findTrain(world, grid) ?: return false
-        val route = store.getComponent(train, PlatformMotion.routeType) ?: return false
-        if (route.leaderId != null) {
-            player.sendMessage(Message.raw("Go to the head of the train to power it."))
-            return false
-        }
-        if (route.fuelTimer > 0f) return true // still burning from before
-
-        val cars = PlatformTrains.consist(world, train)
-        val isFed = cars.any { car -> store.getComponent(car, PlatformMotion.routeType)?.grid?.let { PlatformFuel.eatWood(it) } == true }
-        if (isFed) route.fuelTimer = BURN_TIME
-        else player.sendMessage(Message.raw("No fuel. It needs a chest with wood in it, on this car or one of its followers."))
-        return isFed
     }
 
     override fun simulateInteractWithBlock(type: InteractionType, context: InteractionContext, itemInHand: ItemStack?, world: World, chunkGrid: ChunkGrid, targetBlock: Vector3i) {}

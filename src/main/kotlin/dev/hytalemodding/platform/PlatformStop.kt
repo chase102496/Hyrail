@@ -27,8 +27,6 @@ data class StopSetting(val turns: Boolean, val seconds: Int) {
     // Loop15 is the plain block
     val blockId get() = if (!turns && seconds == 15) STOP_BLOCK else "*$STOP_BLOCK$STATE$state"
 
-    val description get() = "Train Stop: ${if (turns) "turns the train around" else "drives on"} after $seconds seconds."
-
     companion object {
         /** Null if the block is not a Train Stop. */
         fun of(blockId: String?): StopSetting? {
@@ -52,19 +50,20 @@ class PlatformStop : SimpleBlockInteraction() {
     companion object {
         val CODEC: BuilderCodec<PlatformStop> = BuilderCodec.builder(PlatformStop::class.java, ::PlatformStop, SimpleBlockInteraction.CODEC).build()
 
-        private fun change(player: PlayerRef, grid: ChunkGrid, at: Vector3i, to: (StopSetting) -> StopSetting) {
+        private fun change(player: PlayerRef, grid: ChunkGrid, at: Vector3i, to: (StopSetting) -> StopSetting, say: (StopSetting) -> String) {
             val sectionRef = grid.getChunkSectionReferenceAtBlock(at.x, at.y, at.z) ?: return
             val section = grid.store.getComponent(sectionRef, BlockSection.getComponentType()) ?: return
             val setting = StopSetting.of(BlockType.getAssetMap().getAsset(section.get(at.x, at.y, at.z))?.id) ?: return
             val next = to(setting)
             if (!PlatformBlocks.isKnown(next.blockId)) return
             section.set(at.x, at.y, at.z, BlockType.getAssetMap().getIndex(next.blockId), section.getRotationIndex(at.x, at.y, at.z), section.getFiller(at.x, at.y, at.z))
-            player.sendMessage(Message.raw(next.description))
+            player.sendMessage(Message.raw(say(next)))
         }
 
-        fun toggleMode(player: PlayerRef, grid: ChunkGrid, at: Vector3i) = change(player, grid, at) { it.copy(turns = !it.turns) }
+        fun toggleMode(player: PlayerRef, grid: ChunkGrid, at: Vector3i) =
+            change(player, grid, at, { it.copy(turns = !it.turns) }) { "Train Stop mode: ${if (it.turns) "turn around" else "loop"}." }
 
         fun nextWait(player: PlayerRef, grid: ChunkGrid, at: Vector3i) =
-            change(player, grid, at) { it.copy(seconds = WAITS[(WAITS.indexOf(it.seconds) + 1) % WAITS.size]) }
+            change(player, grid, at, { it.copy(seconds = WAITS[(WAITS.indexOf(it.seconds) + 1) % WAITS.size]) }) { "Train Stop time: ${it.seconds} seconds." }
     }
 }

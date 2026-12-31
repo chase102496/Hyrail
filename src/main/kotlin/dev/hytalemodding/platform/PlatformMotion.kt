@@ -22,6 +22,7 @@ import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Vector3d
+import org.joml.Vector3i
 import java.util.UUID
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -40,6 +41,9 @@ private const val MAX_FALL_SPEED = 25.0 // faster could skip through a floor in 
 private val CELL_BOX_AIR get() = Box(-0.4, -0.4, -0.4, 0.4, 0.4, 0.4)
 
 const val BURN_TIME = 15f
+private const val SMALL_TRAIN = 20 // blocks; up to this it brakes at the normal rate
+private const val LARGE_TRAIN = 200 // blocks; from here it takes twice as long
+private const val WARNING_TIME = 10f // seconds before leaving a stop
 private const val ACCEL_TIME = 4.0 // seconds from stopped to full speed
 private const val CATCH_UP = 4.0 // extra blocks per second a follower may use to close up
 private const val SMOKE_INTERVAL = 0.1f
@@ -50,6 +54,9 @@ private val SNAP_DISTANCE get() = 0.5 // how far above a rail it grabs on, in bl
 /** Rotates a train-local offset (in place) to match the train. */
 fun Vector3d.orient(rotation: Rotation3f): Vector3d =
     rotateZ(rotation.roll().toDouble()).rotateX(rotation.pitch().toDouble()).rotateY(rotation.yaw().toDouble())
+
+/** A wait at a Train Stop. Deliberately not saved: almost anything cancels it. */
+data class StopWait(val at: Vector3i, var left: Float, val turns: Boolean, var hasWarned: Boolean = false, var isLeaving: Boolean = false)
 
 class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
@@ -83,8 +90,9 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         var id: String = UUID.randomUUID().toString(),
         var leaderId: String? = null, // the car directly ahead, or null for a head
         var chain: MutableList<Ref<EntityStore>> = mutableListOf(),
-        var waitTimer: Float = 0f, // seconds left at a Train Stop
-        var turnAfterWait: Boolean = false,
+        var stop: StopWait? = null,
+        var skipStop: Vector3i? = null, // a stop to pass once, on the way back from it
+        var brakeFactor: Double = 1.0, // bigger trains take longer to halt
     ) : Component<EntityStore> {
         override fun clone() = copy(
             velocity = Vector3d(velocity),
@@ -114,9 +122,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             val blocks: List<PlatformBlock>,
             // Missing from older saves
             val id: String?,
-            val leaderId: String?,
-            val waitTimer: Float?,
-            val turnAfterWait: Boolean?
+            val leaderId: String?
         )
 
         /** Throws if the data is bad, without changing the route. */
@@ -141,8 +147,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             route.isLoading = true
             data.id?.let { route.id = it }
             route.leaderId = data.leaderId
-            route.waitTimer = data.waitTimer ?: 0f
-            route.turnAfterWait = data.turnAfterWait ?: false
         }
 
         // Gson refuses NaN and infinity, which would fail the whole save
@@ -157,9 +161,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
                 hadEngine = route.hadEngine,
                 blocks = route.savedBlocks,
                 id = route.id,
-                leaderId = route.leaderId,
-                waitTimer = if (route.waitTimer.isFinite()) route.waitTimer else 0f,
-                turnAfterWait = route.turnAfterWait
+                leaderId = route.leaderId
             )
         )
 
@@ -259,25 +261,24 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
                 route.grid?.let { route.cells = findCells(it, route.pivot) }
                 route.checkTimer = 1f
                 route.grid?.let { updatePower(route, it) }
+                measure(route, chunk.getReferenceTo(index), world)
                 // A parked train never moves, so the game does not know to save it again
                 if (captureBlocksSnapshot(route)) saveChange(route, chunk, index, world)
                 PlatformWheels.refresh(route, commands)
             }
             val step = dt / ACCEL_TIME
 
-            if (route.waitTimer > 0f) {
-                route.throttle = 0.0
-                route.waitTimer -= dt
-                if (route.waitTimer <= 0f) depart(route, chunk.getReferenceTo(index), world, position)
-            } else if (route.isPowered) {
+            tickStop(route, chunk.getReferenceTo(index), world, dt)
+
+            if (route.isPowered) {
                 route.throttle += (1.0 - route.throttle).coerceIn(-step, step)
             } else {
-                route.throttle += (-route.throttle).coerceIn(-step, step)
+                route.throttle += (-route.throttle).coerceIn(-step / route.brakeFactor, step / route.brakeFactor)
             }
 
             if (route.isLoading) rejoinRail(route, world, position)
             else if (route.points == null) fly(route, world, position, transform.rotation, dt.toDouble())
-            else ride(route, world, position, dt.toDouble() * route.throttle)
+            else ride(route, world, position, dt.toDouble() * route.throttle, chunk.getReferenceTo(index))
         }
 
         val moved = route.truePosition?.distance(position) ?: 0.0
@@ -287,7 +288,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             route.checkTimer -= dt
             if (route.checkTimer <= 0f) {
                 route.checkTimer = 1f
-                route.grid?.let { followerUpkeep(route, it) }
+                route.grid?.let { followerUpkeep(route, it, store) }
                 feedHead(route, store)
                 // A parked train never moves, so the game does not know to save it again
                 if (captureBlocksSnapshot(route)) saveChange(route, chunk, index, world)
@@ -333,10 +334,15 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         if (lead.isPowered && lead.fuelTimer <= 2f && route.grid?.let { PlatformFuel.eatWood(it) } == true) lead.fuelTimer += BURN_TIME
     }
 
-    /** Followers have no fire of their own. */
-    private fun followerUpkeep(route: Route, grid: ChunkGrid) {
+    /** Followers have no fire of their own, but their Core shows what the head's is doing. */
+    private fun followerUpkeep(route: Route, grid: ChunkGrid, store: Store<EntityStore>) {
         route.cells = findCells(grid, route.pivot)
-        PlatformLights.findEngine(grid)?.let { if (PlatformLights.isOn(grid, it)) PlatformLights.turnOff(grid, it) }
+        val ahead = route.leader?.takeIf { it.isValid }
+        val headGrid = ahead?.let { store.getComponent(PlatformTrains.headOf(store, it), routeType)?.grid }
+        if (headGrid != null) {
+            val isOn = PlatformLights.findEngine(headGrid)?.let { PlatformLights.isOn(headGrid, it) } == true
+            PlatformTrains.setCore(route, isOn)
+        }
         PlatformLights.setAll(grid, route.isPowered, null)
     }
 
@@ -379,11 +385,36 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         position.set(trail[0])
     }
 
-    private fun depart(route: Route, ref: Ref<EntityStore>, world: World, position: Vector3d) {
-        PlatformEffects.play("HyRail_Train_Whistle", position, world.entityStore.store)
-        if (!route.turnAfterWait) return
-        route.turnAfterWait = false
-        world.execute { if (ref.isValid) PlatformTrains.turn(world, ref) }
+    private fun measure(route: Route, ref: Ref<EntityStore>, world: World) {
+        world.execute {
+            if (!ref.isValid) return@execute
+            val store = world.entityStore.store
+            val blocks = PlatformTrains.consist(world, ref).sumOf { store.getComponent(it, routeType)?.savedBlocks?.size ?: 0 }
+            route.brakeFactor = 1.0 + ((blocks - SMALL_TRAIN).toDouble() / (LARGE_TRAIN - SMALL_TRAIN)).coerceIn(0.0, 1.0)
+        }
+    }
+
+    private fun tickStop(route: Route, ref: Ref<EntityStore>, world: World, dt: Float) {
+        val stop = route.stop ?: return
+        if (stop.isLeaving) return
+
+        // Off the rails, or the stop is gone: forget about it
+        val isDerailed = route.points == null && !route.isLoading
+        if (isDerailed || StopSetting.of(PlatformRailCalc.blockIdAt(world, stop.at.x, stop.at.y, stop.at.z)) == null) {
+            route.stop = null
+            return
+        }
+        if (route.throttle > 1e-3) return // the wait starts once it has halted
+
+        stop.left -= dt
+        if (!stop.hasWarned && stop.left <= WARNING_TIME) {
+            stop.hasWarned = true
+            world.execute { if (ref.isValid) PlatformTrains.horn(world, ref) }
+        }
+        if (stop.left <= 0f) {
+            stop.isLeaving = true
+            world.execute { PlatformTrains.depart(world, ref) }
+        }
     }
 
     private fun fly(route: Route, world: World, position: Vector3d, rotation: Rotation3f, dt: Double) {
@@ -409,7 +440,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         }
     }
 
-    private fun ride(route: Route, world: World, position: Vector3d, dt: Double) {
+    private fun ride(route: Route, world: World, position: Vector3d, dt: Double, ref: Ref<EntityStore>) {
         val speed = route.velocity.length()
         var budget = speed * dt
         var tries = 0
@@ -433,7 +464,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             budget -= remaining
             route.index++
 
-            if (route.index >= points.size) nextRail(route, world, position, points)
+            if (route.index >= points.size) nextRail(route, world, position, points, ref)
         }
     }
 
@@ -488,12 +519,12 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     private fun updatePower(route: Route, grid: ChunkGrid) {
         val engine = PlatformLights.findEngine(grid)
         val isSwitchedOn = engine == null || PlatformLights.isOn(grid, engine)
-        if (isSwitchedOn && route.waitTimer <= 0f) { // no fuel burns while stopped
+        if (isSwitchedOn) {
             route.fuelTimer -= 1f
             if (route.fuelTimer <= 0f && PlatformFuel.eatWood(grid)) route.fuelTimer = BURN_TIME
         }
 
-        route.isPowered = isSwitchedOn && (route.fuelTimer > 0f || route.waitTimer > 0f)
+        route.isPowered = isSwitchedOn && route.fuelTimer > 0f
         // Out of fuel: switch the Core off
         if (isSwitchedOn && !route.isPowered && engine != null) PlatformLights.turnOff(grid, engine)
         PlatformLights.setAll(grid, route.isPowered, null)
@@ -520,7 +551,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         return current + diff.coerceIn(-maxStep, maxStep)
     }
 
-    private fun nextRail(route: Route, world: World, position: Vector3d, old: List<Vector3d>) {
+    private fun nextRail(route: Route, world: World, position: Vector3d, old: List<Vector3d>, ref: Ref<EntityStore>) {
         val end = old.last()
         val previous = old[old.size - 2]
         val probe = along(previous, end, 1.0 + 0.05 / previous.distance(end))
@@ -534,7 +565,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
         if (next != null) {
             if (++route.railCount % EFFECT_INTERVAL == 0) PlatformEffects.play("SFX_Stone_Walk", position, world.entityStore.store)
-            checkStop(route, world, next)
+            checkStop(route, world, next, ref)
         }
 
         route.points = next
@@ -564,14 +595,23 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     private fun isNearRail(world: World, spot: Vector3d) =
         (-1..1).any { PlatformRailCalc.pointsAt(world, floor(spot.x).toInt(), floor(spot.y).toInt() + it, floor(spot.z).toInt()) != null }
 
-    private fun checkStop(route: Route, world: World, rail: List<Vector3d>) {
+    private fun checkStop(route: Route, world: World, rail: List<Vector3d>, ref: Ref<EntityStore>) {
         val middle = along(rail.first(), rail.last(), 0.5)
-        val below = PlatformRailCalc.blockIdAt(world, floor(middle.x).toInt(), floor(middle.y).toInt() - 1, floor(middle.z).toInt())
-        val stop = StopSetting.of(below) ?: return
+        val at = Vector3i(floor(middle.x).toInt(), floor(middle.y).toInt() - 1, floor(middle.z).toInt())
+        val setting = StopSetting.of(PlatformRailCalc.blockIdAt(world, at.x, at.y, at.z)) ?: return
+        if (route.skipStop == at) {
+            route.skipStop = null
+            return
+        }
 
-        route.waitTimer = stop.seconds.toFloat()
-        route.turnAfterWait = stop.turns
-        route.throttle = 0.0
+        // Cut the engine and let it coast to a halt. Only a running train stops
+        val grid = route.grid ?: return
+        val engine = PlatformLights.findEngine(grid) ?: return
+        if (!PlatformLights.isOn(grid, engine)) return
+        PlatformLights.turnOff(grid, engine)
+        route.checkTimer = 0f
+        route.stop = StopWait(at, setting.seconds.toFloat(), setting.turns)
+        world.execute { if (ref.isValid) PlatformTrains.horn(world, ref) }
     }
 
     private fun along(a: Vector3d, b: Vector3d, t: Double) =

@@ -47,13 +47,13 @@ class PlatformCoreUse : SimpleBlockInteraction() {
         val store = world.entityStore.store
         val train = PlatformBreaker.findTrain(world, grid) ?: return false
         val route = store.getComponent(train, PlatformMotion.routeType) ?: return false
-        if (route.leader != null) {
-            player.sendMessage(Message.raw("Use the Core on the lead car."))
+        if (route.leaderId != null) {
+            player.sendMessage(Message.raw("Go to the head of the train to power it."))
             return false
         }
         if (route.fuelTimer > 0f) return true // still burning from before
 
-        val cars = PlatformBreaker.findTrains(world).filter { it == train || PlatformMotion.headOf(store, it) == train }
+        val cars = PlatformTrains.consist(world, train)
         val isFed = cars.any { car -> store.getComponent(car, PlatformMotion.routeType)?.grid?.let { PlatformFuel.eatWood(it) } == true }
         if (isFed) route.fuelTimer = BURN_TIME
         else player.sendMessage(Message.raw("No fuel. It needs a chest with wood in it, on this car or one of its followers."))

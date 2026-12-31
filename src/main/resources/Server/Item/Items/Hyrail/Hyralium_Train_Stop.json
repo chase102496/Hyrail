@@ -1,0 +1,87 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.Hyralium_Train_Stop.name"
+  },
+  "Icon": "Icons/ItemsGenerated/Hyralium_Train_Stop.png",
+  "Categories": [
+    "Blocks.Metal"
+  ],
+  "Interactions": {
+    "Primary": "Block_Primary",
+    "Secondary": "Block_Secondary"
+  },
+  "PlayerAnimationsId": "Item",
+  "BlockType": {
+    "DrawType": "Model",
+    "Opacity": "Transparent",
+    "Material": "Solid",
+    "CustomModel": "Blocks/Hyrail/Hyralium_Train_Stop.blockymodel",
+    "CustomModelTexture": [
+      {
+        "Texture": "Blocks/Hyrail/Hyralium_Train_Stop.png",
+        "Weight": 1
+      }
+    ],
+    "Interactions": {
+      "Use": {
+        "Interactions": [
+          {
+            "Type": "HyRail_Stop_Use"
+          }
+        ]
+      }
+    },
+    "State": {
+      "Definitions": {
+        "Loop30": {
+          "BlockSoundSetId": "Metal"
+        },
+        "Loop45": {
+          "BlockSoundSetId": "Metal"
+        },
+        "Loop60": {
+          "BlockSoundSetId": "Metal"
+        },
+        "Turn15": {
+          "BlockSoundSetId": "Metal"
+        },
+        "Turn30": {
+          "BlockSoundSetId": "Metal"
+        },
+        "Turn45": {
+          "BlockSoundSetId": "Metal"
+        },
+        "Turn60": {
+          "BlockSoundSetId": "Metal"
+        }
+      }
+    },
+    "Gathering": {
+      "Breaking": {
+        "GatherType": "Rocks"
+      }
+    },
+    "BlockParticleSetId": "Metal",
+    "BlockSoundSetId": "Metal"
+  },
+  "ItemSoundSetId": "ISS_Items_Metal",
+  "Recipe": {
+    "TimeSeconds": 0.5,
+    "Input": [
+      {
+        "ItemId": "Ingredient_Bar_Gold",
+        "Quantity": 4
+      }
+    ],
+    "OutputQuantity": 1,
+    "BenchRequirement": [
+      {
+        "Id": "Workbench",
+        "Type": "Crafting",
+        "Categories": [
+          "Workbench_Tinkering"
+        ]
+      }
+    ]
+  }
+}

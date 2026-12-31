@@ -17,7 +17,12 @@ import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Quaterniond
 import org.joml.Vector3d
 import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.asin
 import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 import kotlin.math.roundToInt
 
 const val WHEEL_MOUNT = "Metal_Gold_Pipe_Short" // the spoke a wheel sits on
@@ -122,10 +127,18 @@ object PlatformWheels {
             val direction = if (axle.dot(rollingAxis) < 0.0) -1.0 else 1.0
             wheel.spin += direction * moved / WHEEL_RADIUS
 
-            // The model lies flat, so stand it up on the axle. Written this way, only the pitch changes as it rolls
-            val pitch = PI / 2 - wheel.spin
-            val yaw = atan2(axle.x, axle.z) + PI / 2
-            val roll = PI / 2
+            // The model lies flat, so stand it up on the axle
+            val heading = atan2(axle.x, axle.z)
+            val isEndWheel = route.baseYaw?.let {
+                val travel = rotation.yaw().toDouble() + it
+                abs(axle.x * sin(travel) + axle.z * cos(travel)) > 0.7 * hypot(axle.x, axle.z)
+            } == true
+
+            // A front or rear wheel faces along the track, so it tilts with the slope and does not roll.
+            // A side wheel is written so that only its pitch changes as it rolls.
+            val pitch = if (isEndWheel) PI / 2 - asin(axle.y.coerceIn(-1.0, 1.0)) else PI / 2 - wheel.spin
+            val yaw = if (isEndWheel) heading else heading + PI / 2
+            val roll = if (isEndWheel) 0.0 else PI / 2
             val turn = Quaterniond().rotateY(yaw).rotateX(pitch).rotateZ(roll)
 
             val hub = Vector3d(wheel.local).orient(rotation).add(position)

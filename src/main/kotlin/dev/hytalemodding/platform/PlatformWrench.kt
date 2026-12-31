@@ -16,11 +16,13 @@ import com.hypixel.hytale.server.core.universe.PlayerRef
 import com.hypixel.hytale.server.core.universe.world.World
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
+import org.joml.Vector3i
 
 const val WRENCH_ITEM = "Hyralium_Wrench"
 
 /**
- * Stops the wrench mining. Cores are the exception: breaking one with the wrench is handled in PlatformBreaker.
+ * Hits on blocks. A first hit is a tap: on a car's Core with the wrench it couples, on a Train Stop it changes the wait.
+ * Otherwise the wrench does not mine, except Cores: breaking one is handled in PlatformBreaker.
  */
 class PlatformWrench : EntityEventSystem<EntityStore, DamageBlockEvent>(DamageBlockEvent::class.java) {
 
@@ -29,8 +31,24 @@ class PlatformWrench : EntityEventSystem<EntityStore, DamageBlockEvent>(DamageBl
     override fun getQuery(): Query<EntityStore> = PlayerRef.getComponentType()
 
     override fun handle(index: Int, chunk: ArchetypeChunk<EntityStore>, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>, event: DamageBlockEvent) {
-        if (event.itemInHand?.itemId != WRENCH_ITEM) return
-        if (ENGINE_BLOCK !in event.blockType.id) event.isCancelled = true
+        if (event.isCancelled) return
+        val player = chunk.getComponent(index, PlayerRef.getComponentType()) ?: return
+        val isWrench = event.itemInHand?.itemId == WRENCH_ITEM
+        val grid = event.chunkGrid
+        val at = Vector3i(event.targetBlock)
+        val world = store.externalData.world
+
+        if (grid.isMainChunkGrid) {
+            if (STOP_BLOCK in event.blockType.id && PlatformCoupling.isNewTap(player, at)) world.execute { PlatformStop.nextWait(player, grid, at) }
+            if (isWrench) event.isCancelled = true
+            return
+        }
+        if (!isWrench) return
+        if (ENGINE_BLOCK !in event.blockType.id) {
+            event.isCancelled = true
+            return
+        }
+        world.execute { PlatformBreaker.findTrain(world, grid)?.let { PlatformCoupling.tap(world, player, it) } }
     }
 
     // --- Public --- //

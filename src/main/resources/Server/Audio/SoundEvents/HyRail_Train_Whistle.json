@@ -1,0 +1,12 @@
+{
+  "Volume": 0,
+  "MaxDistance": 48,
+  "StartAttenuationDistance": 8,
+  "Layers": [
+    {
+      "Files": [
+        "Sounds/HyRail/HyRail_Train_Whistle.ogg"
+      ]
+    }
+  ]
+}

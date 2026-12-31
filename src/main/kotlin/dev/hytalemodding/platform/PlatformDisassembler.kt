@@ -2,7 +2,6 @@ package dev.hytalemodding.platform
 
 import com.hypixel.hytale.component.Ref
 import com.hypixel.hytale.math.Axis
-import com.hypixel.hytale.server.core.command.system.CommandContext
 import com.hypixel.hytale.server.core.command.system.CommandSender
 import com.hypixel.hytale.server.core.modules.block.BlockEntity
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
@@ -11,6 +10,8 @@ import com.hypixel.hytale.server.core.universe.world.World
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockComponentSection
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.chunk.section.FluidSection
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Vector3d
 import org.joml.Vector3i
@@ -32,46 +33,64 @@ object PlatformDisassembler {
 
     // --- Public --- //
 
-    /** False if there's no room for the train. */
-    fun place(feedback: CommandSender, world: World, ref: Ref<EntityStore>): Boolean {
+    /**
+     * Turns the train back into blocks. Null on success, otherwise why not (and the train is left alone).
+     * The block at [skip] (train grid coordinates) is not placed.
+     */
+    fun place(feedback: CommandSender, world: World, ref: Ref<EntityStore>, skip: Vector3i? = null): String? {
         val store = world.entityStore.store
-        val route = store.getComponent(ref, PlatformMotion.routeType) ?: return false
-        val transform = store.getComponent(ref, TransformComponent.getComponentType()) ?: return false
-        val grid = route.grid ?: return false
-        val sectionRef = grid.getChunkSectionReference(0, 0, 0) ?: return false
-        val section = grid.store.getComponent(sectionRef, BlockSection.getComponentType()) ?: return false
+        val route = store.getComponent(ref, PlatformMotion.routeType) ?: return "That train is gone."
+        val transform = store.getComponent(ref, TransformComponent.getComponentType()) ?: return "That train is gone."
+        if (route.savedBlocks.any { !PlatformBlocks.isKnown(it.id) }) return "This train has blocks from a missing mod or asset, so it was left as it is."
+        val grid = route.grid ?: return "The train is still loading."
+        val sectionRef = grid.getChunkSectionReference(0, 0, 0) ?: return "The train is still loading."
+        val section = grid.store.getComponent(sectionRef, BlockSection.getComponentType()) ?: return "The train is still loading."
 
         val angle = (transform.rotation.yaw() / (PI / 2)).roundToInt() * 90
         val position = Vector3d(transform.position)
-        route.shaker.remove(position)
+        route.shaker.copy().remove(position)
         val base = Vector3i(floor(position.x).toInt(), floor(position.y).toInt(), floor(position.z).toInt())
+        val pivot = Vector3i(floor(route.pivot.x).toInt(), floor(route.pivot.y).toInt(), floor(route.pivot.z).toInt())
 
-        val selection = BlockSelection()
         val offsets = mutableListOf<Vector3i>()
         val cells = mutableListOf<Vector3i>()
 
         for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
-            val index = section.get(x, y, z)
-            if (index == 0) continue
-            val local = Vector3i(x - floor(route.pivot.x).toInt(), y - floor(route.pivot.y).toInt(), z - floor(route.pivot.z).toInt())
-            cells.add(Vector3i(x, y, z))
-            Axis.Y.rotate(local, angle)
-            offsets.add(local)
+            if (section.get(x, y, z) == 0) continue
+            val cell = Vector3i(x, y, z)
+            if (cell == skip) continue
+            cells.add(cell)
+            val offset = Vector3i(cell).sub(pivot)
+            Axis.Y.rotate(offset, angle)
+            offsets.add(offset)
         }
 
-        val lift = (0..MAX_LIFT).firstOrNull { up -> offsets.all { isAir(world, Vector3i(it).add(base).add(0, up, 0)) } } ?: return false
+        val lift = (0..MAX_LIFT).firstOrNull { up -> offsets.all { isAir(world, Vector3i(it).add(base).add(0, up, 0)) } }
+            ?: return "No room to place the train here."
 
-        val components = grid.store.getComponent(sectionRef, BlockComponentSection.getComponentType())
-        for (cell in cells) {
-            val contents = components?.let { BlockEntity.takeBlockEntity(grid.store, it, cell.x, cell.y, cell.z) }
-            val local = Vector3i(cell).sub(floor(route.pivot.x).toInt(), floor(route.pivot.y).toInt(), floor(route.pivot.z).toInt())
-            selection.addBlockAtLocalPos(local.x, local.y, local.z, section.get(cell.x, cell.y, cell.z), section.getRotationIndex(cell.x, cell.y, cell.z), section.getFiller(cell.x, cell.y, cell.z), 0, contents)
+        try {
+            val selection = BlockSelection()
+            for (cell in cells) {
+                val local = Vector3i(cell).sub(pivot)
+                val contents = PlatformBlocks.copyChest(grid.store, sectionRef, cell.x, cell.y, cell.z)
+                selection.addBlockAtLocalPos(local.x, local.y, local.z, section.get(cell.x, cell.y, cell.z), section.getRotationIndex(cell.x, cell.y, cell.z), section.getFiller(cell.x, cell.y, cell.z), 0, contents)
+            }
+            val rotated = selection.rotate(Axis.Y, angle)
+            rotated.setPosition(base.x, base.y + lift, base.z)
+            rotated.place(feedback, world)
+        } catch (e: Exception) {
+            PlatformBlocks.warn("Could not place a train", e)
+            return "Could not place the train. It was left as it is."
         }
 
-        val rotated = selection.rotate(Axis.Y, angle)
-        rotated.setPosition(base.x, base.y + lift, base.z)
-        rotated.place(feedback, world)
+        emptyGrid(grid, sectionRef)
         PlatformBreaker.remove(world, ref)
-        return true
+        return null
+    }
+
+    /** Takes the contents out, so removing the grid can't drop a second copy of them. */
+    fun emptyGrid(grid: ChunkGrid, sectionRef: Ref<ChunkStore>) {
+        val components = grid.store.getComponent(sectionRef, BlockComponentSection.getComponentType()) ?: return
+        for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) BlockEntity.takeBlockEntity(grid.store, components, x, y, z)
     }
 }

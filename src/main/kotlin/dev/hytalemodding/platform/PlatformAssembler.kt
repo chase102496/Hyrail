@@ -71,48 +71,68 @@ object PlatformAssembler {
         return grid to gridRef
     }
 
-    fun spawn(store: Store<EntityStore>, world: World, position: Vector3d, blocks: List<PlatformBlock>, pivot: Vector3d) {
-        val (grid, gridRef) = createGrid(world, blocks, pivot) ?: return
-        @Suppress("DEPRECATION", "removal")
-        val attachment = ChunkGridAttachment.dev_createChunkGridAttachment(gridRef, pivot)
+    /** False if the train could not be made. */
+    fun spawn(store: Store<EntityStore>, world: World, position: Vector3d, blocks: List<PlatformBlock>, pivot: Vector3d): Boolean {
+        val (grid, gridRef) = createGrid(world, blocks, pivot) ?: return false
+        try {
+            @Suppress("DEPRECATION", "removal")
+            val attachment = ChunkGridAttachment.dev_createChunkGridAttachment(gridRef, pivot)
 
-        val entity = EntityStore.REGISTRY.newHolder()
-        HitboxCollisionConfig.getAssetMap().getAsset("HardCollision")?.let {
-            entity.addComponent(HitboxCollision.getComponentType(), HitboxCollision(it))
-        }
-        entity.addComponent(NetworkId.getComponentType(), NetworkId(store.externalData.takeNextNetworkId()))
-        entity.addComponent(TransformComponent.getComponentType(), TransformComponent(position, Rotation3f(0f, 0f, 0f)))
-        entity.addComponent(ChunkGridAttachment.getComponentType(), attachment)
-        entity.addComponent(
-            PlatformMotion.routeType,
-            PlatformMotion.Route(
-                grid = grid,
-                gridRef = gridRef,
-                pivot = Vector3d(pivot),
-                hadEngine = blocks.any { ENGINE_BLOCK in it.id },
-                savedBlocks = blocks.toList()
+            val entity = EntityStore.REGISTRY.newHolder()
+            HitboxCollisionConfig.getAssetMap().getAsset("HardCollision")?.let {
+                entity.addComponent(HitboxCollision.getComponentType(), HitboxCollision(it))
+            }
+            entity.addComponent(NetworkId.getComponentType(), NetworkId(store.externalData.takeNextNetworkId()))
+            entity.addComponent(TransformComponent.getComponentType(), TransformComponent(position, Rotation3f(0f, 0f, 0f)))
+            entity.addComponent(ChunkGridAttachment.getComponentType(), attachment)
+            entity.addComponent(
+                PlatformMotion.routeType,
+                PlatformMotion.Route(
+                    grid = grid,
+                    gridRef = gridRef,
+                    pivot = Vector3d(pivot),
+                    hadEngine = blocks.any { ENGINE_BLOCK in it.id },
+                    savedBlocks = blocks.toList()
+                )
             )
-        )
-        store.addEntity(entity, AddReason.SPAWN)
+            if (store.addEntity(entity, AddReason.SPAWN) != null) return true
+        } catch (e: Exception) {
+            PlatformBlocks.warn("Could not spawn a train", e)
+        }
+        world.chunkStore.store.removeEntity(gridRef, RemoveReason.REMOVE)
+        return false
     }
 
-    fun assemble(world: World, gold: Vector3i) {
-        val found = scan(world, gold) ?: return println("Too big to assemble")
-        if (found.isEmpty()) return
+    /** Null on success, otherwise why not. The world is only touched once the train exists. */
+    fun assemble(world: World, gold: Vector3i): String? {
+        val found = scan(world, gold) ?: return "Too big to assemble, or touching the terrain."
+        if (found.isEmpty()) return null
 
         val bottom = found.values.minOf { it.y }
         val position = Vector3d(gold.x + 0.5, (gold.y - CENTER + bottom).toDouble(), gold.z + 0.5)
 
         val store = world.chunkStore.store
-        val blocks = found.mapNotNull { (at, block) ->
-            val ref = world.chunkStore.getChunkSectionReferenceAtBlock(at.x, at.y, at.z) ?: return@mapNotNull null
-            val section = store.getComponent(ref, BlockSection.getComponentType()) ?: return@mapNotNull null
-            val contents = store.getComponent(ref, BlockComponentSection.getComponentType())?.let {
-                BlockEntity.takeBlockEntity(store, it, at.x, at.y, at.z)
+        val blocks = try {
+            found.map { (at, block) ->
+                val ref = world.chunkStore.getChunkSectionReferenceAtBlock(at.x, at.y, at.z) ?: return "Part of the train is not loaded."
+                block.copy(chest = PlatformBlocks.copyChest(store, ref, at.x, at.y, at.z)?.let { PlatformBlocks.writeChest(it) })
+            }
+        } catch (e: Exception) {
+            PlatformBlocks.warn("Could not read the blocks to assemble", e)
+            return "Could not assemble the train. Nothing was changed."
+        }
+
+        val pivot = Vector3d(CENTER + 0.5, bottom.toDouble(), CENTER + 0.5)
+        if (!spawn(world.entityStore.store, world, position, blocks, pivot)) return "Could not assemble the train. Nothing was changed."
+
+        for (at in found.keys) {
+            val ref = world.chunkStore.getChunkSectionReferenceAtBlock(at.x, at.y, at.z) ?: continue
+            val section = store.getComponent(ref, BlockSection.getComponentType()) ?: continue
+            store.getComponent(ref, BlockComponentSection.getComponentType())?.let {
+                BlockEntity.takeBlockEntity(store, it, at.x, at.y, at.z) // the train has its own copy
             }
             section.set(at.x, at.y, at.z, 0, 0, 0)
-            block.copy(chest = contents?.let { ChunkStore.REGISTRY.serialize(it).toJson() })
         }
-        spawn(world.entityStore.store, world, position, blocks, Vector3d(CENTER + 0.5, bottom.toDouble(), CENTER + 0.5))
+        return null
     }
 }

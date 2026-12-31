@@ -1,0 +1,79 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.Hyralium_Wrench.name"
+  },
+  "Categories": [
+    "Items.Tools"
+  ],
+  "Model": "Items/Hyralium/Hyralium_Wrench.blockymodel",
+  "Texture": "Items/Hyralium/Hyralium_Wrench.png",
+  "Icon": "Icons/ItemsGenerated/Hyralium_Wrench.png",
+  "PlayerAnimationsId": "Item",
+  "IconProperties": {
+    "Scale": 0.6,
+    "Rotation": [
+      22.5,
+      45,
+      22.5
+    ],
+    "Translation": [
+      0,
+      -8
+    ]
+  },
+  "MaxStack": 1,
+  "Tool": {
+    "Specs": [
+      {
+        "GatherType": "Rocks",
+        "Power": 0.01,
+        "Quality": 10
+      },
+      {
+        "GatherType": "Woods",
+        "Power": 0.01,
+        "Quality": 10
+      },
+      {
+        "GatherType": "SoftBlocks",
+        "Power": 0.01,
+        "Quality": 10
+      },
+      {
+        "GatherType": "Soils",
+        "Power": 0.01,
+        "Quality": 10
+      },
+      {
+        "GatherType": "VolcanicRocks",
+        "Power": 0.01,
+        "Quality": 10
+      },
+      {
+        "GatherType": "Benches",
+        "Power": 0.01,
+        "Quality": 10
+      }
+    ]
+  },
+  "ItemSoundSetId": "ISS_Items_Metal",
+  "Recipe": {
+    "TimeSeconds": 0.5,
+    "Input": [
+      {
+        "ItemId": "Ingredient_Bar_Gold",
+        "Quantity": 3
+      }
+    ],
+    "OutputQuantity": 1,
+    "BenchRequirement": [
+      {
+        "Id": "Workbench",
+        "Type": "Crafting",
+        "Categories": [
+          "Workbench_Tinkering"
+        ]
+      }
+    ]
+  }
+}

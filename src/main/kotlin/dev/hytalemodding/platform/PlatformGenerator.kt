@@ -9,12 +9,12 @@ import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import com.hypixel.hytale.server.core.universe.world.worldgen.GenerationContext
 import com.hypixel.hytale.server.core.universe.world.worldgen.provider.VoidWorldGenProvider.VoidWorldGen
 import com.hypixel.hytale.server.core.work.WorkItem
-import org.bson.BsonDocument
 
 class PlatformGenerator(private val blocks: List<PlatformBlock>) : VoidWorldGen() {
     override fun generate(seed: Int, cx: Int, cy: Int, cz: Int, context: GenerationContext): WorkItem<Holder<ChunkStore>> {
         val section = BlockSection()
         for (block in blocks) {
+            if (!PlatformBlocks.isKnown(block.id)) continue // stays in the save until the asset is back
             section.set(
                 block.x,
                 block.y,
@@ -31,7 +31,7 @@ class PlatformGenerator(private val blocks: List<PlatformBlock>) : VoidWorldGen(
         val components = BlockComponentSection()
         for (block in blocks) {
             val chest = block.chest ?: continue
-            val blockHolder = ChunkStore.REGISTRY.deserialize(BsonDocument.parse(chest)) ?: continue
+            val blockHolder = PlatformBlocks.readChest(chest) ?: continue
             components.addBlockHolder(ChunkUtil.indexBlock(block.x, block.y, block.z), blockHolder)
         }
         holder.putComponent(BlockComponentSection.getComponentType(), components)

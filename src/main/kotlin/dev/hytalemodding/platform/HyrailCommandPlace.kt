@@ -18,7 +18,7 @@ class HyrailCommandPlace : AbstractPlayerCommand("place", "Turn the nearest trai
 
     override fun execute(context: CommandContext, store: Store<EntityStore>, ref: Ref<EntityStore>, playerRef: PlayerRef, world: World) {
         val train = findNearest(store, ref) ?: return context.sendMessage(Message.raw("No train found."))
-        if (!PlatformDisassembler.place(playerRef, world, train)) context.sendMessage(Message.raw("No room to place the train here."))
+        PlatformDisassembler.place(playerRef, world, train)?.let { context.sendMessage(Message.raw(it)) }
     }
 
     // --- Private --- //

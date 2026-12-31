@@ -28,7 +28,7 @@ object PlatformLights {
     fun isOn(grid: ChunkGrid, at: Vector3i): Boolean = section(grid)?.let { idAt(it, at.x, at.y, at.z) }?.endsWith("_State_Definitions_On") == true
 
     fun turnOff(grid: ChunkGrid, at: Vector3i) {
-        section(grid)?.set(at.x, at.y, at.z, BlockType.getAssetMap().getIndex(ENGINE_BLOCK), 0, 0)
+        section(grid)?.let { it.set(at.x, at.y, at.z, BlockType.getAssetMap().getIndex(ENGINE_BLOCK), it.getRotationIndex(at.x, at.y, at.z), it.getFiller(at.x, at.y, at.z)) }
     }
 
     private fun isLight(id: String): Boolean = id.endsWith(OFF) || BlockType.getAssetMap().getIndex("*$id$OFF") != AssetMapWithIndexes.NOT_FOUND

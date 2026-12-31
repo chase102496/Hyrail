@@ -16,7 +16,7 @@ import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Vector3d
 import kotlin.math.PI
 
-const val WHEEL_MOUNT = "Metal_Goblin_Iron_Pipe_Short"
+const val WHEEL_MOUNT = "Metal_Gold_Pipe_Large"
 private val WHEEL_BLOCK get() = "Furniture_Human_Ruins_Stool" // !Rune_Thrift, Furniture_Human_Ruins_Table, Furniture_Human_Ruins_Stool, Furniture_Goblin_Table
 private val WHEEL_CENTER get() = Vector3d(0.0, 0.5, 0.0) //Vector3d(-0.5, 1.5, -0.5) * 1.0 Scale 2x2 Table | X = Forward/Back, Y = In/Out, Z = Up/Down
 private val WHEEL_SCALE get() = 2.0f
@@ -47,7 +47,7 @@ object PlatformWheels {
 
         for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
             val id = BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id ?: continue
-            if (WHEEL_MOUNT !in id) continue
+            if (PlatformBlocks.baseId(id) != WHEEL_MOUNT) continue // exact: the chimney id starts the same
             val right = Vector3d(1.0, 0.0, 0.0).rotateY(base.toDouble())
             val offset = Vector3d(x + 0.5, y + 0.5, z + 0.5).sub(pivot)
             val side = if (offset.dot(right) < -0.1) -1f else 1f
@@ -78,7 +78,7 @@ object PlatformWheels {
 
         var mounts = 0
         for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
-            if (BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id?.contains(WHEEL_MOUNT) == true) mounts++
+            if (BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id?.let { PlatformBlocks.baseId(it) } == WHEEL_MOUNT) mounts++
         }
         if (mounts == wheels.size) return
 

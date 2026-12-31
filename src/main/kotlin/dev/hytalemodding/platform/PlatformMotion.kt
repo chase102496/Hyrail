@@ -8,17 +8,15 @@ import com.hypixel.hytale.component.*
 import com.hypixel.hytale.component.query.Query
 import com.hypixel.hytale.component.system.tick.EntityTickingSystem
 import com.hypixel.hytale.math.shape.Box
-import com.hypixel.hytale.math.util.ChunkUtil
 import com.hypixel.hytale.math.vector.Rotation3f
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.RotationTuple
 import com.hypixel.hytale.server.core.entity.Dirty
-import com.hypixel.hytale.server.core.modules.block.BlockModule
 import com.hypixel.hytale.server.core.modules.collision.CollisionModule
 import com.hypixel.hytale.server.core.modules.collision.CollisionResult
 import com.hypixel.hytale.server.core.modules.entity.chunkgrid.ChunkGridAttachment
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
 import com.hypixel.hytale.server.core.universe.world.World
-import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockComponentSection
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
@@ -80,6 +78,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         var cells: List<Vector3d> = listOf(),
         @Volatile var savedBlocks: List<PlatformBlock> = emptyList(),
         var isLoading: Boolean = false, // just loaded: hold still until back on a rail
+        var unreadData: String? = null, // a save we couldn't read, written back untouched
+        var hadBlocks: Boolean = false, // the grid has been filled at least once
     ) : Component<EntityStore> {
         override fun clone() = copy(
             velocity = Vector3d(velocity),
@@ -88,6 +88,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             hadEngine = hadEngine,
             gridRef = gridRef,
             pivot = Vector3d(pivot),
+            unreadData = unreadData,
+            hadBlocks = hadBlocks,
             savedBlocks = savedBlocks.toList()
         )
     }
@@ -106,32 +108,54 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             val blocks: List<PlatformBlock>
         )
 
+        /** Throws if the data is bad, without changing the route. */
+        private fun load(route: Route, json: String) {
+            val data = requireNotNull(gson.fromJson(json, SerializedRoute::class.java)) { "empty" }
+            // Gson skips Kotlin's null checks, so check what it gave us
+            require(data.pivot.size == 3 && data.velocity.size == 3) { "bad pivot or velocity" }
+            require(data.pivot.all { it.isFinite() } && data.velocity.all { it.isFinite() }) { "bad number" }
+            for (block in data.blocks) {
+                @Suppress("SENSELESS_COMPARISON")
+                require(block.id != null) { "block without an id" }
+                require(block.x in 0 until BOUNDS && block.y in 0 until BOUNDS && block.z in 0 until BOUNDS) { "block out of bounds" }
+                require(block.rot in 0 until RotationTuple.VALUES.size) { "bad rotation" }
+            }
+
+            route.pivot.set(data.pivot[0], data.pivot[1], data.pivot[2])
+            route.baseYaw = data.baseYaw
+            route.velocity.set(data.velocity[0], data.velocity[1], data.velocity[2])
+            route.fuelTimer = data.fuelTimer
+            route.hadEngine = data.hadEngine
+            route.savedBlocks = data.blocks
+            route.isLoading = true
+        }
+
+        // Gson refuses NaN and infinity, which would fail the whole save
+        private fun finite(value: Double) = if (value.isFinite()) value else 0.0
+
+        private fun save(route: Route): String = gson.toJson(
+            SerializedRoute(
+                pivot = listOf(finite(route.pivot.x), finite(route.pivot.y), finite(route.pivot.z)),
+                baseYaw = route.baseYaw?.takeIf { it.isFinite() },
+                velocity = listOf(finite(route.velocity.x), finite(route.velocity.y), finite(route.velocity.z)),
+                fuelTimer = if (route.fuelTimer.isFinite()) route.fuelTimer else 0f,
+                hadEngine = route.hadEngine,
+                blocks = route.savedBlocks
+            )
+        )
+
         val CODEC: BuilderCodec<Route> = BuilderCodec.builder(Route::class.java, ::Route)
             .append(
                 KeyedCodec("TrainData", Codec.STRING),
                 { route, json ->
-                    val data = gson.fromJson(json, SerializedRoute::class.java) ?: return@append
-                    route.pivot.set(data.pivot[0], data.pivot[1], data.pivot[2])
-                    route.baseYaw = data.baseYaw
-                    route.velocity.set(data.velocity[0], data.velocity[1], data.velocity[2])
-                    route.fuelTimer = data.fuelTimer
-                    route.hadEngine = data.hadEngine
-                    route.savedBlocks = data.blocks
-                    println("LOADED ${route.savedBlocks.hashCode()}")
-                    route.isLoading = true
+                    try {
+                        load(route, json)
+                    } catch (e: Exception) {
+                        PlatformBlocks.warn("Could not read a saved train. Its data is kept as it was: $json", e)
+                        route.unreadData = json
+                    }
                 },
-                { route ->
-                    val data = SerializedRoute(
-                        pivot = listOf(route.pivot.x, route.pivot.y, route.pivot.z),
-                        baseYaw = route.baseYaw,
-                        velocity = listOf(route.velocity.x, route.velocity.y, route.velocity.z),
-                        fuelTimer = route.fuelTimer,
-                        hadEngine = route.hadEngine,
-                        blocks = route.savedBlocks
-                    )
-                    println("WRITING ${route.savedBlocks.hashCode()}")
-                    gson.toJson(data)
-                }
+                { route -> route.unreadData ?: save(route) }
             ).add()
             .build()
 
@@ -141,34 +165,34 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             val sectionRef = grid.getChunkSectionReference(0, 0, 0) ?: return false
             val store = grid.store
             val section = store.getComponent(sectionRef, BlockSection.getComponentType()) ?: return false
-            val components = store.getComponent(sectionRef, BlockComponentSection.getComponentType())
 
             val blocks = ArrayList<PlatformBlock>(256)
+            val previous by lazy { route.savedBlocks.associateBy { Triple(it.x, it.y, it.z) } }
 
-            for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
-                val index = section.get(x, y, z)
-                if (index == 0) continue
-                val id = BlockType.getAssetMap().getAsset(index)?.id ?: continue
+            try {
+                for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
+                    val index = section.get(x, y, z)
+                    if (index == 0) continue
+                    val id = BlockType.getAssetMap().getAsset(index)?.id ?: continue
 
-                // A loaded chest is a live entity; before that it is still a holder in the section
-                val holder = BlockModule.getBlockEntity(store, sectionRef, x, y, z)?.let { store.copyEntity(it) } ?: components?.copyBlockHolder(ChunkUtil.indexBlock(x, y, z))
-                val chest = holder?.let { ChunkStore.REGISTRY.serialize(it).toJson() }
+                    // A loaded chest is a live entity; before that it is still a holder in the section
+                    val chest = PlatformBlocks.copyChest(store, sectionRef, x, y, z)?.let { PlatformBlocks.writeChest(it) }
+                        // Contents we couldn't read were never put in the grid, so keep them
+                        ?: previous[Triple(x, y, z)]?.takeIf { it.id == id }?.chest?.takeIf { PlatformBlocks.readChest(it) == null }
 
-                blocks.add(
-                    PlatformBlock(
-                        x = x,
-                        y = y,
-                        z = z,
-                        id = id,
-                        rot = section.getRotationIndex(x, y, z),
-                        filler = section.getFiller(x, y, z),
-                        chest = chest
-                    )
-                )
+                    blocks.add(PlatformBlock(x, y, z, id, section.getRotationIndex(x, y, z), section.getFiller(x, y, z), chest))
+                }
+            } catch (e: Exception) {
+                PlatformBlocks.warn("Could not snapshot a train. Keeping the last good one", e)
+                return false
             }
 
-            if (blocks.isEmpty() || blocks == route.savedBlocks) return false
-            println("CHANGED ${blocks.hashCode()}")
+            // Blocks from a missing mod or asset aren't in the grid. Don't forget them
+            route.savedBlocks.filterTo(blocks) { !PlatformBlocks.isKnown(it.id) }
+
+            // Empty before it was ever full just means it isn't generated yet
+            if (blocks.isNotEmpty()) route.hadBlocks = true
+            if (!route.hadBlocks || blocks == route.savedBlocks) return false
             route.savedBlocks = blocks
             return true
         }
@@ -206,6 +230,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
         route.shaker.remove(position)
 
+        if (route.leader?.isValid == false) route.leader = null // don't freeze when the engine is gone
+
         if (route.leader != null) {
             follow(route, store, position)
         } else {
@@ -215,7 +241,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
                 route.checkTimer = 1f
                 route.grid?.let { updatePower(route, it) }
                 // A parked train never moves, so the game does not know to save it again
-                if (captureBlocksSnapshot(route)) chunk.getComponent(index, Dirty.getComponentType())?.forceMarkDirty()
+                if (captureBlocksSnapshot(route)) saveChange(route, chunk, index, world)
                 PlatformWheels.refresh(route, commands)
             }
             val step = dt / ACCEL_TIME
@@ -239,7 +265,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             if (route.checkTimer <= 0f) {
                 route.checkTimer = 1f
                 // A parked train never moves, so the game does not know to save it again
-                if (captureBlocksSnapshot(route)) chunk.getComponent(index, Dirty.getComponentType())?.forceMarkDirty()
+                if (captureBlocksSnapshot(route)) saveChange(route, chunk, index, world)
                 PlatformWheels.refresh(route, commands)
             }
         }
@@ -262,6 +288,14 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     }
 
     // --- Private --- //
+
+    private fun saveChange(route: Route, chunk: ArchetypeChunk<EntityStore>, index: Int, world: World) {
+        chunk.getComponent(index, Dirty.getComponentType())?.forceMarkDirty()
+        if (route.savedBlocks.isNotEmpty()) return
+        // Every block was broken off, so there is no train any more
+        val ref = chunk.getReferenceTo(index)
+        world.execute { if (ref.isValid) PlatformBreaker.remove(world, ref) }
+    }
 
     private fun follow(route: Route, store: Store<EntityStore>, position: Vector3d) {
         val leader = route.leader?.takeIf { it.isValid } ?: return
@@ -300,7 +334,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         position.set(position.x + v.x * dt, position.y + v.y * dt, position.z + v.z * dt)
 
         for (dy in 1 downTo -ceil(SNAP_DISTANCE).toInt()) {
-            val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z) ?: continue
+            val rail = PlatformRailCalc.findRail(world, position.x, position.y + dy, position.z, route.velocity) ?: continue
             if (tryLand(route, position, rail)) return
         }
 
@@ -341,7 +375,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
     private fun rejoinRail(route: Route, world: World, position: Vector3d) {
         if (route.cells.isEmpty()) return // grid not ready, and landing needs it
-        val rail = PlatformRailCalc.findRail(world, position.x, position.y, position.z) ?: PlatformRailCalc.findRail(world, position.x, position.y - 1.0, position.z) ?: return
+        val rail = PlatformRailCalc.findRail(world, position.x, position.y, position.z, route.velocity) ?: PlatformRailCalc.findRail(world, position.x, position.y - 1.0, position.z, route.velocity) ?: return
         if (tryLand(route, position, rail)) route.isLoading = false
     }
 
@@ -425,8 +459,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         val previous = old[old.size - 2]
         val probe = along(previous, end, 1.0 + 0.05 / previous.distance(end))
 
-        var next = PlatformRailCalc.findRail(world, probe.x, probe.y, probe.z)
-            ?: PlatformRailCalc.findRail(world, probe.x, probe.y - 1.0, probe.z)
+        var next = PlatformRailCalc.findRail(world, probe.x, probe.y, probe.z, route.velocity)
+            ?: PlatformRailCalc.findRail(world, probe.x, probe.y - 1.0, probe.z, route.velocity)
 
         if (next != null && position.distance(next.last()) < position.distance(next.first())) {
             next = next.reversed()
@@ -454,10 +488,10 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
     private fun isBlocked(route: Route, world: World, at: Vector3d, rotation: Rotation3f): Boolean {
         val spots = route.cells.map { Vector3d(it).orient(rotation).add(at) }
-        if (spots.any { isNearRail(world, it) }) return false
 
+        // Only the cells by a rail are let through (they overlap the ground the rail sits on)
         return spots.any {
-            CollisionModule.get().validatePosition(world, CELL_BOX_AIR, it, CollisionResult()) == CollisionModule.VALIDATE_INVALID
+            !isNearRail(world, it) && CollisionModule.get().validatePosition(world, CELL_BOX_AIR, it, CollisionResult()) == CollisionModule.VALIDATE_INVALID
         }
     }
 

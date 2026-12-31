@@ -13,7 +13,7 @@ import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Vector3d
 
 private const val SMOKE_PARTICLE_ID = "HyRail_Smoke_Puff"
-private const val SMOKE_BLOCK_ID = "Metal_Goblin_Iron_Pipe_Large_Mouthpiece"
+private const val SMOKE_BLOCK_ID = "Metal_Gold_Pipe_Large_Mouthpiece"
 
 object PlatformEffects {
     // --- Public --- //
@@ -29,7 +29,7 @@ object PlatformEffects {
 
         for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
             val id = BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id ?: continue
-            if (SMOKE_BLOCK_ID !in id) continue
+            if (PlatformBlocks.baseId(id) != SMOKE_BLOCK_ID) continue
 
             val puff = Vector3d(x + 0.5, y + 1.0, z + 0.5).sub(pivot).orient(rotation).add(position)
             ParticleUtil.spawnParticleEffect(SMOKE_PARTICLE_ID, puff, store)

@@ -8,6 +8,10 @@ import com.hypixel.hytale.server.core.event.events.ecs.BreakBlockEvent
 import com.hypixel.hytale.server.core.universe.PlayerRef
 import com.hypixel.hytale.server.core.universe.world.World
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
+import com.hypixel.hytale.server.core.entity.ItemUtils
+import com.hypixel.hytale.server.core.inventory.ItemStack
+import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
+import org.joml.Vector3i
 import java.util.function.BiConsumer
 
 class PlatformBreaker : EntityEventSystem<EntityStore, BreakBlockEvent>(BreakBlockEvent::class.java) {
@@ -17,16 +21,30 @@ class PlatformBreaker : EntityEventSystem<EntityStore, BreakBlockEvent>(BreakBlo
     override fun getQuery(): Query<EntityStore> = PlayerRef.getComponentType()
 
     override fun handle(index: Int, chunk: ArchetypeChunk<EntityStore>, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>, event: BreakBlockEvent) {
-        if (ENGINE_BLOCK !in event.blockType.id || event.chunkGrid.isMainChunkGrid) return // normal blocks in the world
+        if (event.isCancelled || event.chunkGrid.isMainChunkGrid) return // normal blocks in the world
+
+        val isWrench = event.itemInHand?.itemId == WRENCH_ITEM // creative breaks without damaging first
+        if (!isWrench && ENGINE_BLOCK !in event.blockType.id) return
         event.isCancelled = true
 
         val player = chunk.getComponent(index, PlayerRef.getComponentType()) ?: return
         val world = store.externalData.world
         val grid = event.chunkGrid
+        val broken = Vector3i(event.targetBlock)
 
         world.execute {
-            val train = findTrains(world).firstOrNull { world.entityStore.store.getComponent(it, PlatformMotion.routeType)?.grid == grid }
-            if (train != null && !PlatformDisassembler.place(player, world, train)) player.sendMessage(Message.raw("No room to place the train here."))
+            val train = findTrain(world, grid) ?: return@execute
+            val playerRef = player.reference?.takeIf { it.isValid } ?: return@execute
+            val error = if (isWrench) {
+                PlatformWrench.dismantle(world, train, playerRef)
+            } else {
+                PlatformDisassembler.place(player, world, train, broken)
+                    ?: run {
+                        ItemUtils.dropItem(playerRef, ItemStack(ENGINE_BLOCK, 1), world.entityStore.store)
+                        null
+                    }
+            }
+            if (error != null) player.sendMessage(Message.raw(error))
         }
     }
 
@@ -40,6 +58,9 @@ class PlatformBreaker : EntityEventSystem<EntityStore, BreakBlockEvent>(BreakBlo
             })
             return trains
         }
+
+        fun findTrain(world: World, grid: ChunkGrid): Ref<EntityStore>? =
+            findTrains(world).firstOrNull { world.entityStore.store.getComponent(it, PlatformMotion.routeType)?.grid == grid }
 
         fun remove(world: World, ref: Ref<EntityStore>) {
             val store = world.entityStore.store

@@ -13,7 +13,11 @@ import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 import org.joml.Vector3d
 
 private const val SMOKE_PARTICLE_ID = "HyRail_Smoke_Puff"
-private const val SMOKE_BLOCK_ID = "Metal_Gold_Pipe_Large_Mouthpiece"
+// Which blocks smoke, and with what
+private val SMOKERS = mapOf(
+    "Metal_Gold_Pipe_Large_Mouthpiece" to SMOKE_PARTICLE_ID,
+    "Metal_Gold_Pipe_Chimney" to "HyRail_Smoke_Puff_Small",
+)
 
 object PlatformEffects {
     // --- Public --- //
@@ -22,17 +26,17 @@ object PlatformEffects {
         SoundUtil.playSoundEvent3d(SoundEvent.getAssetMap().getIndex(sound), SoundCategory.SFX, position, store)
     }
 
-    /** Puffs smoke from every furnace on the train. */
+    /** Puffs smoke from every chimney on the train. */
     fun smoke(grid: ChunkGrid, pivot: Vector3d, position: Vector3d, rotation: Rotation3f, store: Store<EntityStore>) {
         val ref = grid.getChunkSectionReference(0, 0, 0) ?: return
         val section = grid.store.getComponent(ref, BlockSection.getComponentType()) ?: return
 
         for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
             val id = BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id ?: continue
-            if (PlatformBlocks.baseId(id) != SMOKE_BLOCK_ID) continue
+            val particle = SMOKERS[PlatformBlocks.baseId(id)] ?: continue
 
             val puff = Vector3d(x + 0.5, y + 1.0, z + 0.5).sub(pivot).orient(rotation).add(position)
-            ParticleUtil.spawnParticleEffect(SMOKE_PARTICLE_ID, puff, store)
+            ParticleUtil.spawnParticleEffect(particle, puff, store)
         }
     }
 }

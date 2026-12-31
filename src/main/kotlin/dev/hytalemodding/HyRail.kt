@@ -5,7 +5,8 @@ import com.hypixel.hytale.server.core.plugin.JavaPlugin
 import com.hypixel.hytale.server.core.plugin.JavaPluginInit
 import dev.hytalemodding.platform.PlatformBreaker
 import dev.hytalemodding.platform.HyRailCommand
-import dev.hytalemodding.platform.PlatformInteraction
+import dev.hytalemodding.platform.PlatformCoreUse
+import dev.hytalemodding.platform.PlatformWrenchUse
 import dev.hytalemodding.platform.PlatformLoader
 import dev.hytalemodding.platform.PlatformMotion
 import dev.hytalemodding.platform.PlatformPairing
@@ -28,7 +29,8 @@ class HyRail(@Nonnull init: JavaPluginInit) : JavaPlugin(init) {
         entityStoreRegistry.registerSystem(PlatformPairing())
         entityStoreRegistry.registerSystem(PlatformBreaker())
         entityStoreRegistry.registerSystem(PlatformWrench())
-        getCodecRegistry(Interaction.CODEC).register("HyRail_Assemble", PlatformInteraction::class.java, PlatformInteraction.CODEC)
+        getCodecRegistry(Interaction.CODEC).register("HyRail_Core_Use", PlatformCoreUse::class.java, PlatformCoreUse.CODEC)
+        getCodecRegistry(Interaction.CODEC).register("HyRail_Wrench_Use", PlatformWrenchUse::class.java, PlatformWrenchUse.CODEC)
         entityStoreRegistry.registerSystem(PlatformLoader())
         //entityStoreRegistry.registerSystem(LookDebug())
 

@@ -13,6 +13,8 @@ import com.hypixel.hytale.server.core.universe.world.storage.ChunkStore
 import org.bson.BsonDocument
 import java.util.logging.Level
 
+data class PlatformFile(val pivot: List<Double>, val blocks: List<PlatformBlock>)
+
 object PlatformBlocks {
     private val logger = HytaleLogger.forEnclosingClass()
 

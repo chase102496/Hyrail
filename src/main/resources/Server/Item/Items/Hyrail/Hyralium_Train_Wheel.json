@@ -1,0 +1,25 @@
+{
+  "TranslationProperties": {
+    "Name": "server.items.Hyralium_Train_Wheel.name"
+  },
+  "Icon": "Icons/ItemsGenerated/Hyralium_Train_Wheel.png",
+  "PlayerAnimationsId": "Item",
+  "BlockType": {
+    "DrawType": "Model",
+    "Opacity": "Transparent",
+    "Material": "Empty",
+    "CustomModel": "Blocks/Hyrail/Hyralium_Train_Wheel.blockymodel",
+    "CustomModelTexture": [
+      {
+        "Texture": "Blocks/Hyrail/Hyralium_Train_Wheel.png",
+        "Weight": 1
+      }
+    ],
+    "Gathering": {
+      "Breaking": {
+        "GatherType": "Rocks"
+      }
+    }
+  },
+  "ItemSoundSetId": "ISS_Items_Metal"
+}

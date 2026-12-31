@@ -2,6 +2,7 @@ package dev.hytalemodding.platform
 
 import com.hypixel.hytale.component.Ref
 import com.hypixel.hytale.math.Axis
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
 import com.hypixel.hytale.server.core.command.system.CommandSender
 import com.hypixel.hytale.server.core.modules.block.BlockEntity
 import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
@@ -73,7 +74,10 @@ object PlatformDisassembler {
             for (cell in cells) {
                 val local = Vector3i(cell).sub(pivot)
                 val contents = PlatformBlocks.copyChest(grid.store, sectionRef, cell.x, cell.y, cell.z)
-                selection.addBlockAtLocalPos(local.x, local.y, local.z, section.get(cell.x, cell.y, cell.z), section.getRotationIndex(cell.x, cell.y, cell.z), section.getFiller(cell.x, cell.y, cell.z), 0, contents)
+                var block = section.get(cell.x, cell.y, cell.z)
+                // Power only exists on a platform, so the Core is placed switched off
+                if (BlockType.getAssetMap().getAsset(block)?.id?.contains(ENGINE_BLOCK) == true) block = BlockType.getAssetMap().getIndex(ENGINE_BLOCK)
+                selection.addBlockAtLocalPos(local.x, local.y, local.z, block, section.getRotationIndex(cell.x, cell.y, cell.z), section.getFiller(cell.x, cell.y, cell.z), 0, contents)
             }
             val rotated = selection.rotate(Axis.Y, angle)
             rotated.setPosition(base.x, base.y + lift, base.z)

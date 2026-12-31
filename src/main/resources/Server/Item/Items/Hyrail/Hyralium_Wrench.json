@@ -26,32 +26,7 @@
     "Specs": [
       {
         "GatherType": "Rocks",
-        "Power": 0.01,
-        "Quality": 10
-      },
-      {
-        "GatherType": "Woods",
-        "Power": 0.01,
-        "Quality": 10
-      },
-      {
-        "GatherType": "SoftBlocks",
-        "Power": 0.01,
-        "Quality": 10
-      },
-      {
-        "GatherType": "Soils",
-        "Power": 0.01,
-        "Quality": 10
-      },
-      {
-        "GatherType": "VolcanicRocks",
-        "Power": 0.01,
-        "Quality": 10
-      },
-      {
-        "GatherType": "Benches",
-        "Power": 0.01,
+        "Power": 0.34,
         "Quality": 10
       }
     ]
@@ -75,5 +50,14 @@
         ]
       }
     ]
+  },
+  "Interactions": {
+    "Secondary": {
+      "Interactions": [
+        {
+          "Type": "HyRail_Wrench_Use"
+        }
+      ]
+    }
   }
 }

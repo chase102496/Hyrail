@@ -28,14 +28,7 @@
       "Use": {
         "Interactions": [
           {
-            "Type": "ChangeState",
-            "Changes": {
-              "default": "On",
-              "On": "default"
-            }
-          },
-          {
-            "Type": "HyRail_Assemble"
+            "Type": "HyRail_Core_Use"
           }
         ]
       }

@@ -71,7 +71,6 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         var gridRef: Ref<ChunkStore>? = null,
         var pivot: Vector3d = Vector3d(),
         var wheels: MutableList<Wheel>? = null,
-        var wheelSpin: Float = 0f,
         var chuffTimer: Float = 0f,
         var railCount: Int = 0,
         var baseYaw: Float? = null,

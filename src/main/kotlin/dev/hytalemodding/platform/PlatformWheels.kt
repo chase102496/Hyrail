@@ -3,6 +3,7 @@ package dev.hytalemodding.platform
 import com.hypixel.hytale.component.*
 import com.hypixel.hytale.math.vector.Rotation3f
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
+import com.hypixel.hytale.server.core.asset.type.blocktype.config.RotationTuple
 import com.hypixel.hytale.server.core.entity.entities.BlockEntity
 import com.hypixel.hytale.server.core.modules.entity.DespawnComponent
 import com.hypixel.hytale.server.core.modules.entity.component.EntityScaleComponent
@@ -13,33 +14,41 @@ import com.hypixel.hytale.server.core.modules.time.TimeResource
 import com.hypixel.hytale.server.core.universe.world.chunk.section.BlockSection
 import com.hypixel.hytale.server.core.universe.world.storage.ChunkGrid
 import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
+import org.joml.Quaterniond
 import org.joml.Vector3d
-import kotlin.math.PI
+import kotlin.math.roundToInt
 
-const val WHEEL_MOUNT = "Metal_Gold_Pipe_Large"
-private val WHEEL_BLOCK get() = "Furniture_Human_Ruins_Stool" // !Rune_Thrift, Furniture_Human_Ruins_Table, Furniture_Human_Ruins_Stool, Furniture_Goblin_Table
-private val WHEEL_CENTER get() = Vector3d(0.0, 0.5, 0.0) //Vector3d(-0.5, 1.5, -0.5) * 1.0 Scale 2x2 Table | X = Forward/Back, Y = In/Out, Z = Up/Down
-private val WHEEL_SCALE get() = 2.0f
-private val WHEEL_RADIUS get() = 1.5
-data class Wheel(val ref: Ref<EntityStore>, val local: Vector3d, val side: Float)
+const val WHEEL_MOUNT = "Metal_Gold_Pipe_Short" // the spoke a wheel sits on
+private const val WHEEL_BLOCK = "Hyralium_Train_Wheel"
+private val SPOKE_AXIS get() = Vector3d(0.0, 1.0, 0.0) // which way the unrotated spoke points
+private val UP get() = Vector3d(0.0, 1.0, 0.0) // the wheel model's axle
+private val WHEEL_CENTER get() = Vector3d(0.0, 0.5, 0.0) // from the entity's origin, before scaling
+private const val WHEEL_SCALE = 2.0f
+private const val WHEEL_RADIUS = 0.75 // blocks, after scaling
+private const val WHEEL_OFFSET = 0.75 // blocks from the spoke's center, along the spoke
+
+/** [local] and [axle] are relative to the train, unrotated. The axle points away from the spoke. */
+data class Wheel(val ref: Ref<EntityStore>, val local: Vector3d, val axle: Vector3d, var spin: Double = 0.0)
 
 object PlatformWheels {
     // --- Private --- //
 
-    private fun despawn(wheel: Wheel, store: Store<EntityStore>) {
-        val store = store
-        if (!wheel.ref.isValid) return
-        store.removeEntity(wheel.ref, RemoveReason.REMOVE)
+    private fun isEmpty(section: BlockSection, x: Int, y: Int, z: Int): Boolean =
+        x !in 0 until BOUNDS || y !in 0 until BOUNDS || z !in 0 until BOUNDS || section.get(x, y, z) == 0
+
+    /** Which end of the spoke the wheel goes on: the open one, else the one facing away from the middle. */
+    private fun outward(section: BlockSection, x: Int, y: Int, z: Int, offset: Vector3d): Vector3d {
+        val axis = RotationTuple.get(section.getRotationIndex(x, y, z)).rotatedVector(SPOKE_AXIS)
+        val ax = axis.x.roundToInt()
+        val ay = axis.y.roundToInt()
+        val az = axis.z.roundToInt()
+        val isFrontOpen = isEmpty(section, x + ax, y + ay, z + az)
+        val isBackOpen = isEmpty(section, x - ax, y - ay, z - az)
+        val isFlipped = if (isFrontOpen != isBackOpen) isBackOpen else offset.dot(axis) < -0.1
+        return Vector3d(ax.toDouble(), ay.toDouble(), az.toDouble()).mul(if (isFlipped) -1.0 else 1.0)
     }
 
-    private fun spawn(
-        grid: ChunkGrid,
-        pivot: Vector3d,
-        base: Float,
-        position: Vector3d,
-        store: Store<EntityStore>,
-        commands: CommandBuffer<EntityStore>
-    ): MutableList<Wheel>? {
+    private fun spawn(grid: ChunkGrid, pivot: Vector3d, position: Vector3d, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>): MutableList<Wheel>? {
         val sectionRef = grid.getChunkSectionReference(0, 0, 0) ?: return null
         val section = grid.store.getComponent(sectionRef, BlockSection.getComponentType()) ?: return null
         val time = store.getResource(TimeResource.getResourceType())
@@ -47,11 +56,10 @@ object PlatformWheels {
 
         for (x in 0 until BOUNDS) for (y in 0 until BOUNDS) for (z in 0 until BOUNDS) {
             val id = BlockType.getAssetMap().getAsset(section.get(x, y, z))?.id ?: continue
-            if (PlatformBlocks.baseId(id) != WHEEL_MOUNT) continue // exact: the chimney id starts the same
-            val right = Vector3d(1.0, 0.0, 0.0).rotateY(base.toDouble())
+            if (PlatformBlocks.baseId(id) != WHEEL_MOUNT) continue
             val offset = Vector3d(x + 0.5, y + 0.5, z + 0.5).sub(pivot)
-            val side = if (offset.dot(right) < -0.1) -1f else 1f
-            val local = right.mul(side.toDouble()).add(offset)
+            val axle = outward(section, x, y, z, offset)
+            val local = Vector3d(axle).mul(WHEEL_OFFSET).add(offset)
 
             val holder = BlockEntity.assembleDefaultBlockEntity(time, WHEEL_BLOCK, Vector3d(position))
 
@@ -63,7 +71,7 @@ object PlatformWheels {
             holder.putComponent(EntityScaleComponent.getComponentType(), EntityScaleComponent(WHEEL_SCALE))
 
             val ref = commands.addEntity(holder, AddReason.SPAWN)
-            wheels.add(Wheel(ref, local, side))
+            wheels.add(Wheel(ref, local, axle))
         }
         return wheels
     }
@@ -87,31 +95,32 @@ object PlatformWheels {
     }
 
     fun despawnAll(route: PlatformMotion.Route, store: Store<EntityStore>) {
-        val store = store
-        val wheels = route.wheels
-        wheels ?: return
-
-        for (wheel in wheels) {
-            despawn(wheel, store)
-        }
+        route.wheels?.forEach { if (it.ref.isValid) store.removeEntity(it.ref, RemoveReason.REMOVE) }
     }
 
     fun update(route: PlatformMotion.Route, rotation: Rotation3f, position: Vector3d, moved: Double, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>) {
         val grid = route.grid ?: return
-        val base = route.baseYaw ?: return
-        val wheels = route.wheels ?: spawn(grid, route.pivot, base, position, store, commands)?.also { route.wheels = it } ?: return
-        route.wheelSpin -= (moved / WHEEL_RADIUS * WHEEL_SCALE).toFloat()
+        val wheels = route.wheels ?: spawn(grid, route.pivot, position, store, commands)?.also { route.wheels = it } ?: return
+
+        // Same order as Vector3d.orient
+        val train = Quaterniond().rotateY(rotation.yaw().toDouble()).rotateX(rotation.pitch().toDouble()).rotateZ(rotation.roll().toDouble())
+        val rollingAxis = UP.cross(Vector3d(route.velocity.x, 0.0, route.velocity.z))
 
         for (wheel in wheels) {
             if (!wheel.ref.isValid) continue
             val transform = store.getComponent(wheel.ref, TransformComponent.getComponentType()) ?: continue
-            val pitch = (rotation.pitch() + route.wheelSpin).toDouble()
-            val roll = -wheel.side * (PI / 2)
+
+            // Wheels on opposite sides turn opposite ways about their own axles
+            val direction = if (train.transform(Vector3d(wheel.axle)).dot(rollingAxis) < 0.0) -1.0 else 1.0
+            wheel.spin += direction * moved / WHEEL_RADIUS
+
+            val turn = Quaterniond(train).mul(Quaterniond().rotationTo(UP, wheel.axle)).rotateY(wheel.spin)
+            val angles = turn.getEulerAnglesYXZ(Vector3d())
             val hub = Vector3d(wheel.local).orient(rotation).add(position)
-            val toCenter = Vector3d(WHEEL_CENTER).mul(WHEEL_SCALE.toDouble()).rotateZ(roll).rotateX(pitch).rotateY(rotation.yaw().toDouble())
+            val toCenter = turn.transform(WHEEL_CENTER.mul(WHEEL_SCALE.toDouble()))
 
             transform.position.set(hub.sub(toCenter))
-            transform.rotation.set(pitch.toFloat(), rotation.yaw(), roll.toFloat())
+            transform.rotation.set(angles.x.toFloat(), angles.y.toFloat(), angles.z.toFloat())
         }
     }
 }

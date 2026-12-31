@@ -23,9 +23,11 @@ class PlatformBreaker : EntityEventSystem<EntityStore, BreakBlockEvent>(BreakBlo
     override fun handle(index: Int, chunk: ArchetypeChunk<EntityStore>, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>, event: BreakBlockEvent) {
         if (event.isCancelled || event.chunkGrid.isMainChunkGrid) return // normal blocks in the world
 
-        val isWrench = event.itemInHand?.itemId == WRENCH_ITEM // creative breaks without damaging first
-        if (!isWrench && ENGINE_BLOCK !in event.blockType.id) return
+        val isWrench = event.itemInHand?.itemId == WRENCH_ITEM
+        val isCore = ENGINE_BLOCK in event.blockType.id
+        if (!isWrench && !isCore) return
         event.isCancelled = true
+        if (!isCore) return // the wrench never breaks other parts of a train
 
         val player = chunk.getComponent(index, PlayerRef.getComponentType()) ?: return
         val world = store.externalData.world

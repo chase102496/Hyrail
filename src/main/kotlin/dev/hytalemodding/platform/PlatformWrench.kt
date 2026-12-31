@@ -7,7 +7,6 @@ import com.hypixel.hytale.component.Store
 import com.hypixel.hytale.component.query.Query
 import com.hypixel.hytale.component.system.EntityEventSystem
 import com.hypixel.hytale.protocol.BenchType
-import com.hypixel.hytale.server.core.Message
 import com.hypixel.hytale.server.core.asset.type.blocktype.config.BlockType
 import com.hypixel.hytale.server.core.entity.ItemUtils
 import com.hypixel.hytale.server.core.event.events.ecs.DamageBlockEvent
@@ -20,7 +19,9 @@ import com.hypixel.hytale.server.core.universe.world.storage.EntityStore
 
 const val WRENCH_ITEM = "Hyralium_Wrench"
 
-/** Hitting any block of a train with the wrench turns the whole train into items. */
+/**
+ * Stops the wrench mining. Cores are the exception: breaking one with the wrench is handled in PlatformBreaker.
+ */
 class PlatformWrench : EntityEventSystem<EntityStore, DamageBlockEvent>(DamageBlockEvent::class.java) {
 
     // --- Events --- //
@@ -28,19 +29,8 @@ class PlatformWrench : EntityEventSystem<EntityStore, DamageBlockEvent>(DamageBl
     override fun getQuery(): Query<EntityStore> = PlayerRef.getComponentType()
 
     override fun handle(index: Int, chunk: ArchetypeChunk<EntityStore>, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>, event: DamageBlockEvent) {
-        if (event.isCancelled || event.itemInHand?.itemId != WRENCH_ITEM) return
-        event.isCancelled = true // the wrench never mines
-        if (event.chunkGrid.isMainChunkGrid) return
-
-        val player = chunk.getComponent(index, PlayerRef.getComponentType()) ?: return
-        val world = store.externalData.world
-        val grid = event.chunkGrid
-
-        world.execute {
-            val train = PlatformBreaker.findTrain(world, grid) ?: return@execute
-            val playerRef = player.reference?.takeIf { it.isValid } ?: return@execute
-            dismantle(world, train, playerRef)?.let { player.sendMessage(Message.raw(it)) }
-        }
+        if (event.itemInHand?.itemId != WRENCH_ITEM) return
+        if (ENGINE_BLOCK !in event.blockType.id) event.isCancelled = true
     }
 
     // --- Public --- //

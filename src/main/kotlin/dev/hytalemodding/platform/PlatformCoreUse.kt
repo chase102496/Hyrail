@@ -22,7 +22,6 @@ private const val ON = "_State_Definitions_On"
 class PlatformCoreUse : SimpleBlockInteraction() {
     override fun interactWithBlock(world: World, commandBuffer: CommandBuffer<EntityStore>, type: InteractionType, context: InteractionContext, itemInHand: ItemStack?, chunkGrid: ChunkGrid, targetBlock: Vector3i, cooldownHandler: CooldownHandler) {
         val player = commandBuffer.getComponent(context.entity, PlayerRef.getComponentType()) ?: return
-        if (itemInHand?.itemId == WRENCH_ITEM) return // the wrench has its own controls
         if (chunkGrid.isMainChunkGrid) {
             player.sendMessage(Message.raw("Right click the Core with a Hyralium Wrench to turn this into a platform first."))
             return
@@ -38,9 +37,27 @@ class PlatformCoreUse : SimpleBlockInteraction() {
             val turnOn = !id.endsWith(ON)
             val next = BlockType.getAssetMap().getIndex(if (turnOn) "*$ENGINE_BLOCK$ON" else ENGINE_BLOCK)
             if (!PlatformBlocks.isKnown(if (turnOn) "*$ENGINE_BLOCK$ON" else ENGINE_BLOCK)) return@execute
+            if (turnOn && !hasFuel(world, chunkGrid, player)) return@execute
             section.set(at.x, at.y, at.z, next, section.getRotationIndex(at.x, at.y, at.z), section.getFiller(at.x, at.y, at.z))
-            player.sendMessage(Message.raw(if (turnOn) "Engine on." else "Engine off."))
         }
+    }
+
+    /** Lights the engine from a chest on this car or one coupled behind it, or says why not. */
+    private fun hasFuel(world: World, grid: ChunkGrid, player: PlayerRef): Boolean {
+        val store = world.entityStore.store
+        val train = PlatformBreaker.findTrain(world, grid) ?: return false
+        val route = store.getComponent(train, PlatformMotion.routeType) ?: return false
+        if (route.leader != null) {
+            player.sendMessage(Message.raw("Use the Core on the lead car."))
+            return false
+        }
+        if (route.fuelTimer > 0f) return true // still burning from before
+
+        val cars = PlatformBreaker.findTrains(world).filter { it == train || PlatformMotion.headOf(store, it) == train }
+        val isFed = cars.any { car -> store.getComponent(car, PlatformMotion.routeType)?.grid?.let { PlatformFuel.eatWood(it) } == true }
+        if (isFed) route.fuelTimer = BURN_TIME
+        else player.sendMessage(Message.raw("No fuel. It needs a chest with wood in it, on this car or one of its followers."))
+        return isFed
     }
 
     override fun simulateInteractWithBlock(type: InteractionType, context: InteractionContext, itemInHand: ItemStack?, world: World, chunkGrid: ChunkGrid, targetBlock: Vector3i) {}

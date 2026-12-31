@@ -1,5 +1,10 @@
 package dev.hytalemodding.platform
 
+import org.joml.Vector3d
+import com.hypixel.hytale.server.core.modules.entity.component.TransformComponent
+import com.hypixel.hytale.server.core.universe.world.SoundUtil
+import com.hypixel.hytale.server.core.asset.type.soundevent.config.SoundEvent
+import com.hypixel.hytale.protocol.SoundCategory
 import com.hypixel.hytale.component.*
 import com.hypixel.hytale.component.query.Query
 import com.hypixel.hytale.component.system.EntityEventSystem
@@ -20,6 +25,11 @@ class PlatformBreaker : EntityEventSystem<EntityStore, BreakBlockEvent>(BreakBlo
 
     override fun getQuery(): Query<EntityStore> = PlayerRef.getComponentType()
 
+    private fun playBreakSound(world: World, at: Vector3d) {
+        val sound = SoundEvent.getAssetMap().getIndex("HyRail_Train_Break")
+        SoundUtil.playSoundEvent3d(sound, SoundCategory.SFX, at.x, at.y, at.z, world.entityStore.store)
+    }
+
     override fun handle(index: Int, chunk: ArchetypeChunk<EntityStore>, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>, event: BreakBlockEvent) {
         if (event.isCancelled || event.chunkGrid.isMainChunkGrid) return // normal blocks in the world
 
@@ -38,7 +48,8 @@ class PlatformBreaker : EntityEventSystem<EntityStore, BreakBlockEvent>(BreakBlo
             val train = findTrain(world, grid) ?: return@execute
             val playerRef = player.reference?.takeIf { it.isValid } ?: return@execute
             val error = if (isWrench) {
-                PlatformWrench.dismantle(world, train, playerRef)
+                val at = world.entityStore.store.getComponent(train, TransformComponent.getComponentType())?.position?.let { Vector3d(it) }
+                PlatformWrench.dismantle(world, train, playerRef).also { if (it == null && at != null) playBreakSound(world, at) }
             } else {
                 PlatformDisassembler.place(player, world, train, broken)
                     ?: run {

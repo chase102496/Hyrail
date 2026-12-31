@@ -38,7 +38,7 @@ private const val TURN_SPEED = 6f
 private const val MAX_FALL_SPEED = 25.0 // faster could skip through a floor in one tick
 private val CELL_BOX_AIR get() = Box(-0.4, -0.4, -0.4, 0.4, 0.4, 0.4)
 
-private const val BURN_TIME = 15f
+const val BURN_TIME = 15f
 private const val ACCEL_TIME = 4.0 // seconds from stopped to full speed
 private const val GAP = 4.0 // blocks between platform centers
 private const val SMOKE_INTERVAL = 0.1f
@@ -94,6 +94,18 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
     }
 
     companion object {
+        /** The lead car at the front of this car's chain, or null if it leads itself. */
+        fun headOf(store: Store<EntityStore>, train: Ref<EntityStore>): Ref<EntityStore>? {
+            var head: Ref<EntityStore>? = null
+            var next = store.getComponent(train, routeType)?.leader
+            val seen = mutableSetOf(train)
+            while (next != null && next.isValid && seen.add(next)) {
+                head = next
+                next = store.getComponent(next, routeType)?.leader
+            }
+            return head
+        }
+
         lateinit var routeType: ComponentType<EntityStore, Route>
 
         private val gson = Gson()
@@ -263,6 +275,7 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
             route.checkTimer -= dt
             if (route.checkTimer <= 0f) {
                 route.checkTimer = 1f
+                feedHead(route, store)
                 // A parked train never moves, so the game does not know to save it again
                 if (captureBlocksSnapshot(route)) saveChange(route, chunk, index, world)
                 PlatformWheels.refresh(route, commands)
@@ -294,6 +307,13 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         // Every block was broken off, so there is no train any more
         val ref = chunk.getReferenceTo(index)
         world.execute { if (ref.isValid) PlatformBreaker.remove(world, ref) }
+    }
+
+    /** A follower tops up the lead car's fire from its own chests just before it goes out. */
+    private fun feedHead(route: Route, store: Store<EntityStore>) {
+        val head = route.leader?.let { headOf(store, it) ?: it } ?: return
+        val lead = store.getComponent(head, routeType) ?: return
+        if (lead.isPowered && lead.fuelTimer <= 2f && route.grid?.let { PlatformFuel.eatWood(it) } == true) lead.fuelTimer += BURN_TIME
     }
 
     private fun follow(route: Route, store: Store<EntityStore>, position: Vector3d) {
@@ -429,6 +449,8 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
         }
 
         route.isPowered = isSwitchedOn && route.fuelTimer > 0f
+        // Out of fuel: switch the Core off
+        if (isSwitchedOn && !route.isPowered && engine != null) PlatformLights.turnOff(grid, engine)
         PlatformLights.setAll(grid, route.isPowered, null)
     }
 

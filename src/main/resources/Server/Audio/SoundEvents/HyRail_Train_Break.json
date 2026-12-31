@@ -1,0 +1,12 @@
+{
+  "Volume": 2,
+  "MaxDistance": 32,
+  "StartAttenuationDistance": 6,
+  "Layers": [
+    {
+      "Files": [
+        "Sounds/HyRail/HyRail_Train_Break.ogg"
+      ]
+    }
+  ]
+}

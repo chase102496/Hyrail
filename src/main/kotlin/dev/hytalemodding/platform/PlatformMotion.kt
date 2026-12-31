@@ -312,14 +312,16 @@ class PlatformMotion : EntityTickingSystem<EntityStore>() {
 
         turnTowardsVelocity(route, transform.rotation, dt)
         PlatformWheels.update(route, transform.rotation, position, moved, store, commands)
-        route.shaker.apply(position, dt.toDouble() * 0.5, route.throttle)
+        route.shaker.apply(position, route.throttle)
 
         // After the shake, so the chain bounces with both cars
         val leadRef = route.leader?.takeIf { it.isValid }
         val ahead = leadRef?.let { store.getComponent(it, routeType) }
         val leadTransform = leadRef?.let { store.getComponent(it, TransformComponent.getComponentType()) }
-        if (ahead != null && leadTransform != null) {
-            PlatformChain.update(route, position, transform.rotation, ahead, leadTransform.position, leadTransform.rotation, store, commands)
+        val clean = route.truePosition
+        val leadClean = ahead?.truePosition
+        if (ahead != null && leadTransform != null && clean != null && leadClean != null) {
+            PlatformChain.update(route, clean, transform.rotation, ahead, leadClean, leadTransform.rotation, route.shaker.current(), store, commands)
         } else PlatformChain.despawn(route, commands)
 
         route.smokeTimer -= dt

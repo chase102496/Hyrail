@@ -6,7 +6,13 @@
     {
       "Files": [
         "Sounds/HyRail/HyRail_Train_Break.ogg"
-      ]
+      ],
+      "RandomSettings": {
+        "MinPitch": -1.5,
+        "MaxPitch": 1.5,
+        "MinVolume": -2,
+        "MaxVolume": 0
+      }
     }
   ]
 }

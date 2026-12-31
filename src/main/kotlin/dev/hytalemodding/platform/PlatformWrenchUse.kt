@@ -34,6 +34,7 @@ class PlatformWrenchUse : SimpleBlockInteraction() {
             if (chunkGrid.isMainChunkGrid) {
                 if (isCore) PlatformAssembler.assemble(world, at)?.let { player.sendMessage(Message.raw(it)) }
                 else if (STOP_BLOCK in id) PlatformStop.toggleMode(player, chunkGrid, at)
+                else if (WIDE_RAIL in id) PlatformRailCalc.nextShape(world, at.x, at.y, at.z)?.let { player.sendMessage(Message.raw("Rail shape: $it.")) }
                 return@execute
             }
             val train = PlatformBreaker.findTrain(world, chunkGrid) ?: return@execute

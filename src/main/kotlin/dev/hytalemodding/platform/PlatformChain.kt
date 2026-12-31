@@ -88,7 +88,7 @@ object PlatformChain {
     fun update(
         route: PlatformMotion.Route, position: Vector3d, rotation: Rotation3f,
         ahead: PlatformMotion.Route, leadPosition: Vector3d, leadRotation: Rotation3f,
-        store: Store<EntityStore>, commands: CommandBuffer<EntityStore>,
+        shake: Vector3d, store: Store<EntityStore>, commands: CommandBuffer<EntityStore>,
     ) {
         val own = ends(route)
         val lead = ends(ahead)
@@ -101,6 +101,8 @@ object PlatformChain {
         val middle = Vector3d(start).add(end).mul(0.5)
         // Over the top of a slope a straight line would dip into the track, so ride up with it
         trackMiddle(route.trail)?.let { middle.y = maxOf(middle.y, it + own.hookHeight) }
+
+        middle.add(shake)
 
         // A chain looks the same both ways round. Pointing it upward keeps the tilt within what the game can draw
         val up = if (line.y < 0.0) Vector3d(line).negate() else line
